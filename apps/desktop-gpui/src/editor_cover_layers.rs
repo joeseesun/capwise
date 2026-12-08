@@ -24,12 +24,15 @@ use crate::{
     ui,
 };
 
-/// Word styles that read on any picture: an outline or a filled band.
+/// Word styles that read on any picture: high-contrast outlines and filled bands
+/// covering YouTube, Bilibili, Xiaohongshu, and WeChat Channels aesthetics.
 pub(crate) const TEXT_STYLES: &[(&str, Option<&str>, Option<&str>)] = &[
     ("#FFFFFF", Some("#111111"), None),
     ("#FACC15", Some("#111111"), None),
     ("#FFFFFF", None, Some("#EF4444")),
     ("#111111", None, Some("#FACC15")),
+    ("#111111", None, Some("#F8FAFC")),
+    ("#38BDF8", Some("#0F172A"), None),
 ];
 
 /// Fonts that suit a cover's big words, the default first.
@@ -878,7 +881,7 @@ impl EditorWindow {
         element: CanvasSelection,
         rect: crate::editor_canvas::NormRect,
         canvas: (f32, f32),
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(edit) = self.canvas_text_edit.as_ref() else {
             return div().into_any_element();
@@ -888,7 +891,7 @@ impl EditorWindow {
         };
         let item = self.cover_layer(index, layer);
         let style = item.and_then(|item| item.kind.text_style());
-        let lines = edit.before.lines().count().max(1) as f32;
+        let lines = edit.input.read(cx).text().lines().count().max(1) as f32;
         let height = rect.h as f32 * canvas.1;
         let font_size = item
             .and_then(|item| item.font_size)
@@ -925,6 +928,17 @@ impl EditorWindow {
             .border_color(Hsla::from(self.theme.blue_9))
             .font_family(gpui::SharedString::from(family))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.key == "enter"
+                    && event.keystroke.modifiers.platform
+                    && !crate::ui::text_input::text_input_is_composing(window, cx)
+                {
+                    this.stop_canvas_text_edit(cx);
+                    this.focus_root(window, cx);
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }))
             .child(
                 crate::ui::TextInput::bare(&self.theme, "cover-text-inline-input", &edit.input)
                     .height(px(height.max(font_size * 1.3)))
@@ -954,9 +968,18 @@ impl EditorWindow {
                     return true;
                 }
                 self.canvas_selection = None;
-                self.edit_cover_layer(index, layer, window, cx, |layers, layer| {
-                    layers.remove(layer);
+                self.update_title_card(index, window, cx, move |segment| {
+                    let card = segment.title_card.as_mut().unwrap();
+                    if layer < card.layers.len() {
+                        let removed = card.layers.remove(layer);
+                        // Deleting the title layer must not resurrect the legacy
+                        // non-layered TitleCard text box as an orphan canvas item.
+                        if matches!(removed.kind, CoverLayerKind::Title { .. }) {
+                            card.hide_title = true;
+                        }
+                    }
                 });
+                cx.notify();
                 true
             }
             Some(CanvasSelection::CoverSubject(index)) => {
@@ -1467,6 +1490,33 @@ impl EditorWindow {
                 ),
             );
         }
+        body = body.child(
+            div()
+                .flex()
+                .gap(px(6.))
+                .child(
+                    small(
+                        "cover-layer-center-h",
+                        tr::editor::cover_templates::center_h(),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_cover_layer(index, layer, window, cx, |layers, layer| {
+                            layers[layer].pose.center.x = 0.5;
+                        });
+                    })),
+                )
+                .child(
+                    small(
+                        "cover-layer-center-v",
+                        tr::editor::cover_templates::center_v(),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_cover_layer(index, layer, window, cx, |layers, layer| {
+                            layers[layer].pose.center.y = 0.5;
+                        });
+                    })),
+                ),
+        );
         actions = actions
             .child(
                 small("cover-layer-front", tr::editor::title_cards::layer_front()).on_click(
@@ -1485,6 +1535,19 @@ impl EditorWindow {
                         this.canvas_selection = Some(CanvasSelection::CoverLayer(index, last));
                     }),
                 ),
+            )
+            .child(
+                small(
+                    "cover-layer-back",
+                    tr::editor::cover_templates::layer_back(),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.edit_cover_layer(index, layer, window, cx, |layers, layer| {
+                        let item = layers.remove(layer);
+                        layers.insert(0, item);
+                    });
+                    this.canvas_selection = Some(CanvasSelection::CoverLayer(index, 0));
+                })),
             )
             .child(
                 small(

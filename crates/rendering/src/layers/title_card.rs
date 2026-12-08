@@ -226,6 +226,7 @@ impl TitleCardLayer {
         } else {
             0.0
         };
+        let custom_layout = card.custom_text_layout;
         if kicker {
             let mut text = card_text(
                 segment,
@@ -244,6 +245,7 @@ impl TitleCardLayer {
                 12.0 * layout.scale,
                 "Short label",
                 false,
+                custom_layout,
             )?);
         }
         let content = if segment.uppercase {
@@ -272,9 +274,14 @@ impl TitleCardLayer {
         blocks.push(self.fit_text(
             title,
             available - kicker_limit - subtitle_limit,
-            24.0 * layout.scale,
+            if custom_layout {
+                (8.0 * layout.scale).max(4.0)
+            } else {
+                24.0 * layout.scale
+            },
             "Title",
             true,
+            custom_layout,
         )?);
         if stacked_subtitle {
             let mut text = card_text(
@@ -292,15 +299,32 @@ impl TitleCardLayer {
                 14.0 * layout.scale,
                 "Subtitle",
                 false,
+                custom_layout,
             )?);
         }
         let heights: Vec<f32> = blocks
             .iter()
             .map(|text| text.bounds[3] - text.bounds[1])
             .collect();
-        let bounds = stacked_bounds(layout.text, &heights, layout.gap).ok_or_else(|| {
-            RenderingError::TitleCard("Shorten the title or subtitle to fit the card".into())
-        })?;
+        let bounds = match stacked_bounds(layout.text, &heights, layout.gap) {
+            Some(bounds) => bounds,
+            None if custom_layout => {
+                let mut top = layout.text[1];
+                heights
+                    .iter()
+                    .map(|height| {
+                        let rect = [layout.text[0], top, layout.text[2], top + *height];
+                        top += *height + layout.gap;
+                        rect
+                    })
+                    .collect()
+            }
+            None => {
+                return Err(RenderingError::TitleCard(
+                    "Shorten the title or subtitle to fit the card".into(),
+                ));
+            }
+        };
         for (text, bounds) in blocks.iter_mut().zip(bounds) {
             text.bounds = bounds;
         }
@@ -320,9 +344,12 @@ impl TitleCardLayer {
                 14.0 * layout.scale,
                 "Subtitle",
                 false,
+                custom_layout,
             )?;
             let height = text.bounds[3] - text.bounds[1];
-            text.bounds = stacked_bounds(bounds, &[height], 0.0).unwrap()[0];
+            text.bounds = stacked_bounds(bounds, &[height], 0.0)
+                .map(|rects| rects[0])
+                .unwrap_or([bounds[0], bounds[1], bounds[2], bounds[1] + height]);
             blocks.push(text);
         }
         Ok(blocks)
@@ -373,6 +400,14 @@ impl TitleCardLayer {
         ];
         let lines = content.lines().count().max(1) as f32;
         let line_height = 1.15;
+        let initial_size = layer
+            .font_size
+            .map_or(height / (lines * line_height), |size| {
+                size * output.1 as f32 / 1080.0
+            })
+            .clamp(4.0, 2000.0)
+            .round()
+            .max(4.0);
         let mut text = PreparedText {
             track,
             content: content.to_owned(),
@@ -384,12 +419,7 @@ impl TitleCardLayer {
                 color
             }),
             font_family: style.font.clone().unwrap_or_else(|| "Noto Sans SC".into()),
-            font_size: layer
-                .font_size
-                .map_or(height / (lines * line_height), |size| {
-                    size * output.1 as f32 / 1080.0
-                })
-                .clamp(4.0, 2000.0),
+            font_size: initial_size,
             font_weight: 900.0,
             italic: false,
             opacity: pose.opacity.clamp(0.0, 1.0),
@@ -408,9 +438,30 @@ impl TitleCardLayer {
             stagger_out: None,
         };
         let mut measured = self.text.measure_exact(&text);
-        while (measured.0 > width + 0.01 || measured.1 > height + 0.01) && text.font_size > 4.0 {
-            text.font_size = (text.font_size * 0.92).max(4.0);
-            measured = self.text.measure_exact(&text);
+        if measured.0 > width + 0.01 || measured.1 > height + 0.01 {
+            let mut low = 4_u32;
+            let mut high = (initial_size as u32).max(4);
+            let mut best_size = 4.0_f32;
+            let mut best_measured = {
+                text.font_size = 4.0;
+                self.text.measure_exact(&text)
+            };
+            while low <= high {
+                let mid = low + (high - low) / 2;
+                text.font_size = mid as f32;
+                let probe = self.text.measure_exact(&text);
+                if probe.0 <= width + 0.01 && probe.1 <= height + 0.01 {
+                    best_size = mid as f32;
+                    best_measured = probe;
+                    low = mid + 1;
+                } else if mid == 4 {
+                    break;
+                } else {
+                    high = mid - 1;
+                }
+            }
+            text.font_size = best_size;
+            measured = best_measured;
         }
         let stroke_width = layer.stroke_width.map_or(text.font_size * 0.09, |width| {
             width * output.1 as f32 / 1080.0
@@ -431,8 +482,9 @@ impl TitleCardLayer {
         minimum: f32,
         label: &str,
         balance_lines: bool,
+        allow_overflow: bool,
     ) -> Result<PreparedText, RenderingError> {
-        let minimum = minimum.min(text.font_size);
+        let minimum = minimum.min(text.font_size).max(4.0);
         let original_content = text.content.clone();
         loop {
             let balanced = if balance_lines {
@@ -460,6 +512,10 @@ impl TitleCardLayer {
                 return Ok(text);
             }
             if text.font_size <= minimum + 0.001 {
+                if allow_overflow {
+                    text.bounds[3] = text.bounds[1] + height;
+                    return Ok(text);
+                }
                 return Err(RenderingError::TitleCard(format!(
                     "{label} is too long for this card. Shorten it or choose another template."
                 )));

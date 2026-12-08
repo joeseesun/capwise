@@ -25,6 +25,7 @@ struct ShapeKey {
 pub struct TextLayer {
     font_system: FontSystem,
     swash_cache: SwashCache,
+    cache: Cache,
     text_atlas: TextAtlas,
     text_renderer: TextRenderer,
     viewport: Viewport,
@@ -440,6 +441,7 @@ impl TextLayer {
         Self {
             font_system,
             swash_cache,
+            cache,
             text_atlas,
             text_renderer,
             viewport,
@@ -839,7 +841,28 @@ impl TextLayer {
             for (index, uniforms) in backgrounds.iter().enumerate() {
                 background.write(queue, index, uniforms);
             }
+        }
+        self.prepare_renderers(device, queue);
+    }
 
+    fn reset_atlas(&mut self, device: &Device, queue: &Queue) {
+        self.text_atlas =
+            TextAtlas::new(device, queue, &self.cache, wgpu::TextureFormat::Rgba8Unorm);
+        self.text_renderer = TextRenderer::new(
+            &mut self.text_atlas,
+            device,
+            wgpu::MultisampleState::default(),
+            None,
+        );
+        self.segment_renderers.clear();
+    }
+
+    fn try_prepare_renderers(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<(), glyphon::PrepareError> {
+        if self.segmented_render {
             while self.segment_renderers.len() < self.draws.len() {
                 self.segment_renderers.push(TextRenderer::new(
                     &mut self.text_atlas,
@@ -849,7 +872,7 @@ impl TextLayer {
                 ));
             }
             for (index, draw) in self.draws.iter().enumerate() {
-                if let Err(error) = self.segment_renderers[index].prepare(
+                self.segment_renderers[index].prepare(
                     device,
                     queue,
                     &mut self.font_system,
@@ -857,22 +880,40 @@ impl TextLayer {
                     &self.viewport,
                     text_areas(&self.buffers, draw),
                     &mut self.swash_cache,
-                ) {
-                    warn!("Failed to prepare text: {error:?}");
+                )?;
+            }
+            Ok(())
+        } else {
+            self.text_renderer.prepare(
+                device,
+                queue,
+                &mut self.font_system,
+                &mut self.text_atlas,
+                &self.viewport,
+                self.draws
+                    .iter()
+                    .flat_map(|draw| text_areas(&self.buffers, draw)),
+                &mut self.swash_cache,
+            )
+        }
+    }
+
+    fn prepare_renderers(&mut self, device: &Device, queue: &Queue) {
+        // Release glyphs from previous frames before preparing this frame; without
+        // trimming, live resize/edit frames pin every intermediate font size until
+        // the atlas fills up and freezes or blanks out text rendering.
+        self.text_atlas.trim();
+        match self.try_prepare_renderers(device, queue) {
+            Ok(()) => {}
+            Err(glyphon::PrepareError::AtlasFull) => {
+                // etagere's bucketed shelf allocator can still fragment across many
+                // distinct glyph heights; rebuild the atlas once cleanly so text
+                // never stalls on stale vertex buffers.
+                self.reset_atlas(device, queue);
+                if let Err(error) = self.try_prepare_renderers(device, queue) {
+                    warn!("Failed to prepare text after atlas reset: {error:?}");
                 }
             }
-        } else if let Err(error) = self.text_renderer.prepare(
-            device,
-            queue,
-            &mut self.font_system,
-            &mut self.text_atlas,
-            &self.viewport,
-            self.draws
-                .iter()
-                .flat_map(|draw| text_areas(&self.buffers, draw)),
-            &mut self.swash_cache,
-        ) {
-            warn!("Failed to prepare text: {error:?}");
         }
     }
 

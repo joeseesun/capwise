@@ -2552,6 +2552,18 @@ impl EditorWindow {
         self.view.preview_time.take().is_some()
     }
 
+    pub(crate) fn current_preview_frame(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<(EditorPreviewFrame, (f32, f32))> {
+        let preview = self.preview.read(cx);
+        preview
+            .frame
+            .as_ref()
+            .cloned()
+            .map(|frame| (frame, preview.frame_size))
+    }
+
     pub(crate) fn preview_resolution(&self) -> XY<u32> {
         preview_resolution_for_scale(self.preview_scale)
     }

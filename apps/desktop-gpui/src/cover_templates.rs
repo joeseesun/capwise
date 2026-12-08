@@ -24,6 +24,364 @@ pub(crate) enum CoverPersona {
     None,
 }
 
+/// Target platform safe-zone guide drawn over the cover preview canvas
+/// (never baked into exported video or PNGs).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CoverSafeZone {
+    #[default]
+    Off,
+    YouTube,
+    Bilibili,
+    Xiaohongshu,
+    WeChatChannels,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SafeZoneGuideRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub is_crop_frame: bool,
+    pub label: Option<&'static str>,
+}
+
+impl CoverSafeZone {
+    const ALL: [Self; 5] = [
+        Self::Off,
+        Self::YouTube,
+        Self::Bilibili,
+        Self::Xiaohongshu,
+        Self::WeChatChannels,
+    ];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::YouTube => "youtube",
+            Self::Bilibili => "bilibili",
+            Self::Xiaohongshu => "xiaohongshu",
+            Self::WeChatChannels => "wechat_channels",
+        }
+    }
+
+    pub(crate) fn load() -> Self {
+        crate::store::store_string(STORE_SECTION, "safe_zone")
+            .and_then(|key| Self::ALL.into_iter().find(|value| value.key() == key))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn save(self) {
+        crate::store::set_store_setting(STORE_SECTION, "safe_zone", self.key().into());
+    }
+
+    pub(crate) fn all() -> [Self; 5] {
+        Self::ALL
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => tr::editor::cover_templates::safe_zone_off(),
+            Self::YouTube => tr::editor::cover_templates::safe_zone_youtube(),
+            Self::Bilibili => tr::editor::cover_templates::safe_zone_bilibili(),
+            Self::Xiaohongshu => tr::editor::cover_templates::safe_zone_xiaohongshu(),
+            Self::WeChatChannels => tr::editor::cover_templates::safe_zone_wechat(),
+        }
+    }
+
+    pub(crate) fn hint(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::YouTube => Some(tr::editor::cover_templates::safe_zone_youtube_hint()),
+            Self::Bilibili => Some(tr::editor::cover_templates::safe_zone_bilibili_hint()),
+            Self::Xiaohongshu => Some(tr::editor::cover_templates::safe_zone_xiaohongshu_hint()),
+            Self::WeChatChannels => Some(tr::editor::cover_templates::safe_zone_wechat_hint()),
+        }
+    }
+
+    /// Safe outer margins `(mx, my)` used as magnetic snap lines when dragging.
+    pub(crate) fn margins(self) -> Option<(f64, f64)> {
+        match self {
+            Self::Off => Some((0.05, 0.06)),
+            Self::YouTube => Some((0.05, 0.06)),
+            Self::Bilibili => Some((0.05, 0.06)),
+            Self::Xiaohongshu => Some((0.07, 0.09)),
+            Self::WeChatChannels => Some((0.08, 0.15)),
+        }
+    }
+
+    /// Danger zones (UI chrome / crop strips) and focal crop frames in normalised
+    /// canvas coordinates.
+    pub(crate) fn guides(self, output: (u32, u32)) -> Vec<SafeZoneGuideRect> {
+        let aspect = f64::from(output.0.max(1)) / f64::from(output.1.max(1));
+        match self {
+            Self::Off => Vec::new(),
+            Self::YouTube => vec![
+                SafeZoneGuideRect {
+                    x: 0.05,
+                    y: 0.06,
+                    w: 0.90,
+                    h: 0.88,
+                    is_crop_frame: true,
+                    label: None,
+                },
+                SafeZoneGuideRect {
+                    x: 0.82,
+                    y: 0.85,
+                    w: 0.18,
+                    h: 0.15,
+                    is_crop_frame: false,
+                    label: Some(tr::editor::cover_templates::zone_duration()),
+                },
+            ],
+            Self::Bilibili => vec![
+                SafeZoneGuideRect {
+                    x: 0.0,
+                    y: 0.84,
+                    w: 1.0,
+                    h: 0.16,
+                    is_crop_frame: false,
+                    label: Some(tr::editor::cover_templates::zone_stats_bar()),
+                },
+                SafeZoneGuideRect {
+                    x: 0.05,
+                    y: 0.05,
+                    w: 0.90,
+                    h: 0.79,
+                    is_crop_frame: true,
+                    label: None,
+                },
+            ],
+            Self::Xiaohongshu => vec![
+                SafeZoneGuideRect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: 1.0,
+                    h: 0.08,
+                    is_crop_frame: false,
+                    label: None,
+                },
+                SafeZoneGuideRect {
+                    x: 0.0,
+                    y: 0.90,
+                    w: 1.0,
+                    h: 0.10,
+                    is_crop_frame: false,
+                    label: Some(tr::editor::cover_templates::zone_feed_bar()),
+                },
+                SafeZoneGuideRect {
+                    x: 0.07,
+                    y: 0.08,
+                    w: 0.86,
+                    h: 0.82,
+                    is_crop_frame: true,
+                    label: None,
+                },
+            ],
+            Self::WeChatChannels => {
+                let (sq_w, sq_h) = if aspect >= 1.0 {
+                    ((1.0 / aspect).clamp(0.2, 1.0), 1.0)
+                } else {
+                    (1.0, aspect.clamp(0.2, 1.0))
+                };
+                vec![
+                    SafeZoneGuideRect {
+                        x: 0.0,
+                        y: 0.0,
+                        w: 1.0,
+                        h: 0.15,
+                        is_crop_frame: false,
+                        label: None,
+                    },
+                    SafeZoneGuideRect {
+                        x: 0.0,
+                        y: 0.82,
+                        w: 1.0,
+                        h: 0.18,
+                        is_crop_frame: false,
+                        label: Some(tr::editor::cover_templates::zone_wechat_chrome()),
+                    },
+                    SafeZoneGuideRect {
+                        x: (1.0 - sq_w) * 0.5,
+                        y: (1.0 - sq_h) * 0.5,
+                        w: sq_w,
+                        h: sq_h,
+                        is_crop_frame: true,
+                        label: Some(tr::editor::cover_templates::zone_profile_square()),
+                    },
+                ]
+            }
+        }
+    }
+}
+
+/// Export format & target dimensions for cover stills across major video platforms.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CoverExportPreset {
+    #[default]
+    ProjectPng,
+    YouTubeJpg,
+    BilibiliPng,
+    XiaohongshuPng,
+    WeChatFeedPng,
+    WeChatSquarePng,
+}
+
+impl CoverExportPreset {
+    const ALL: [Self; 6] = [
+        Self::ProjectPng,
+        Self::YouTubeJpg,
+        Self::BilibiliPng,
+        Self::XiaohongshuPng,
+        Self::WeChatFeedPng,
+        Self::WeChatSquarePng,
+    ];
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::ProjectPng => "project_png",
+            Self::YouTubeJpg => "youtube_jpg",
+            Self::BilibiliPng => "bilibili_png",
+            Self::XiaohongshuPng => "xiaohongshu_png",
+            Self::WeChatFeedPng => "wechat_feed_png",
+            Self::WeChatSquarePng => "wechat_square_png",
+        }
+    }
+
+    pub(crate) fn load() -> Self {
+        crate::store::store_string(STORE_SECTION, "export_preset")
+            .and_then(|key| Self::ALL.into_iter().find(|value| value.key() == key))
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn save(self) {
+        crate::store::set_store_setting(STORE_SECTION, "export_preset", self.key().into());
+    }
+
+    pub(crate) fn all() -> [Self; 6] {
+        Self::ALL
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::ProjectPng => tr::editor::cover_templates::export_project(),
+            Self::YouTubeJpg => tr::editor::cover_templates::export_youtube(),
+            Self::BilibiliPng => tr::editor::cover_templates::export_bilibili(),
+            Self::XiaohongshuPng => tr::editor::cover_templates::export_xiaohongshu(),
+            Self::WeChatFeedPng => tr::editor::cover_templates::export_wechat_feed(),
+            Self::WeChatSquarePng => tr::editor::cover_templates::export_wechat_square(),
+        }
+    }
+
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            Self::YouTubeJpg => "jpg",
+            _ => "png",
+        }
+    }
+
+    pub(crate) fn default_filename(self, role: cap_project::TitleCardRole) -> &'static str {
+        match (role, self) {
+            (cap_project::TitleCardRole::Outro, Self::ProjectPng) => "outro.png",
+            (_, Self::ProjectPng) => "cover.png",
+            (_, Self::YouTubeJpg) => "cover-youtube-1280x720.jpg",
+            (_, Self::BilibiliPng) => "cover-bilibili-1146x717.png",
+            (_, Self::XiaohongshuPng) => "cover-xiaohongshu-1080x1440.png",
+            (_, Self::WeChatFeedPng) => "cover-wechat-1080x1260.png",
+            (_, Self::WeChatSquarePng) => "cover-wechat-1080x1080.png",
+        }
+    }
+
+    pub(crate) fn target_dimensions(self) -> Option<(u32, u32)> {
+        match self {
+            Self::ProjectPng => None,
+            Self::YouTubeJpg => Some((1280, 720)),
+            Self::BilibiliPng => Some((1146, 717)),
+            Self::XiaohongshuPng => Some((1080, 1440)),
+            Self::WeChatFeedPng => Some((1080, 1260)),
+            Self::WeChatSquarePng => Some((1080, 1080)),
+        }
+    }
+
+    /// Native render aspect ratio and resolution base to render cleanly before
+    /// any final center-crop/encoding.
+    pub(crate) fn render_aspect_and_base(self) -> Option<(cap_project::AspectRatio, XY<u32>)> {
+        match self {
+            Self::ProjectPng => None,
+            Self::YouTubeJpg => Some((cap_project::AspectRatio::Wide, XY::new(1280, 720))),
+            Self::BilibiliPng => Some((cap_project::AspectRatio::Wide, XY::new(1920, 1080))),
+            Self::XiaohongshuPng => Some((cap_project::AspectRatio::Tall, XY::new(1080, 1440))),
+            Self::WeChatFeedPng => Some((cap_project::AspectRatio::Tall, XY::new(1080, 1440))),
+            Self::WeChatSquarePng => Some((cap_project::AspectRatio::Square, XY::new(1080, 1080))),
+        }
+    }
+}
+
+const YOUTUBE_MAX_BYTES: usize = 1_950_000;
+
+/// Converts a rendered still PNG into the selected platform cover bytes,
+/// applying center-crop + Lanczos3 resize and YouTube's <2 MB JPEG cap.
+pub(crate) fn encode_cover_export(
+    png_bytes: Vec<u8>,
+    width: u32,
+    height: u32,
+    preset: CoverExportPreset,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let Some((target_w, target_h)) = preset.target_dimensions() else {
+        return Ok((png_bytes, width, height));
+    };
+    let decoded = image::load_from_memory(&png_bytes).map_err(|error| error.to_string())?;
+    let (src_w, src_h) = (decoded.width().max(1), decoded.height().max(1));
+    let src_aspect = f64::from(src_w) / f64::from(src_h);
+    let dst_aspect = f64::from(target_w) / f64::from(target_h);
+    let cropped = if (src_aspect - dst_aspect).abs() > 0.002 {
+        if src_aspect > dst_aspect {
+            let crop_w = ((f64::from(src_h) * dst_aspect).round() as u32).clamp(1, src_w);
+            let x = (src_w - crop_w) / 2;
+            decoded.crop_imm(x, 0, crop_w, src_h)
+        } else {
+            let crop_h = ((f64::from(src_w) / dst_aspect).round() as u32).clamp(1, src_h);
+            let y = (src_h - crop_h) / 2;
+            decoded.crop_imm(0, y, src_w, crop_h)
+        }
+    } else {
+        decoded
+    };
+    let resized = if cropped.width() != target_w || cropped.height() != target_h {
+        cropped.resize_exact(target_w, target_h, image::imageops::FilterType::Lanczos3)
+    } else {
+        cropped
+    };
+    if preset == CoverExportPreset::YouTubeJpg {
+        let rgb = resized.to_rgb8();
+        let mut best = Vec::new();
+        for quality in [92_u8, 86, 80, 74, 68, 60, 52] {
+            let mut out = Vec::new();
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
+            encoder
+                .encode_image(&rgb)
+                .map_err(|error| error.to_string())?;
+            best = out;
+            if best.len() <= YOUTUBE_MAX_BYTES {
+                break;
+            }
+        }
+        return Ok((best, target_w, target_h));
+    }
+    let rgba = resized.to_rgba8();
+    let mut out = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new(&mut out);
+    image::ImageEncoder::write_image(
+        encoder,
+        rgba.as_raw(),
+        target_w,
+        target_h,
+        image::ExtendedColorType::Rgba8,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok((out, target_w, target_h))
+}
+
 /// How a generated cover is made: a plain background under our own layers,
 /// or one finished image with the title and person painted in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -124,6 +482,16 @@ const YELLOW_BAND: Style = Style {
     stroke: None,
     band: Some("#FACC15"),
 };
+const LIGHT_BAND: Style = Style {
+    color: "#111111",
+    stroke: None,
+    band: Some("#F8FAFC"),
+};
+const CYAN_OUTLINE: Style = Style {
+    color: "#38BDF8",
+    stroke: Some("#0F172A"),
+    band: None,
+};
 
 #[derive(Clone, Copy)]
 enum Slot {
@@ -177,8 +545,8 @@ pub(crate) static TEMPLATES: &[CoverTemplate] = &[
         id: HERO_CENTER,
         name: tr::editor::cover_templates::hero_center,
         layers: &[layer(
-            (0.5, 0.5, 0.84, 0.34),
-            (0.5, 0.45, 0.88, 0.3),
+            (0.5, 0.45, 0.82, 0.34),
+            (0.5, 0.44, 0.84, 0.28),
             Slot::Title(WHITE_OUTLINE),
         )],
     },
@@ -187,13 +555,13 @@ pub(crate) static TEMPLATES: &[CoverTemplate] = &[
         name: tr::editor::cover_templates::title_left_person_right,
         layers: &[
             layer(
-                (0.3, 0.45, 0.54, 0.36),
-                (0.5, 0.22, 0.88, 0.22),
+                (0.31, 0.43, 0.52, 0.34),
+                (0.5, 0.24, 0.84, 0.22),
                 Slot::Title(YELLOW_OUTLINE),
             ),
             layer(
                 (0.76, 0.5, 0.0, 0.92),
-                (0.5, 0.5, 0.0, 0.58),
+                (0.5, 0.5, 0.0, 0.56),
                 Slot::Person {
                     side: TitleCardSubjectSide::Right,
                     expression: Expression::Smile,
@@ -206,13 +574,13 @@ pub(crate) static TEMPLATES: &[CoverTemplate] = &[
         name: tr::editor::cover_templates::title_right_person_left,
         layers: &[
             layer(
-                (0.7, 0.45, 0.54, 0.36),
-                (0.5, 0.22, 0.88, 0.22),
+                (0.69, 0.41, 0.52, 0.34),
+                (0.5, 0.24, 0.84, 0.22),
                 Slot::Title(WHITE_OUTLINE),
             ),
             layer(
                 (0.24, 0.5, 0.0, 0.92),
-                (0.5, 0.5, 0.0, 0.58),
+                (0.5, 0.5, 0.0, 0.56),
                 Slot::Person {
                     side: TitleCardSubjectSide::Left,
                     expression: Expression::Point,
@@ -225,13 +593,13 @@ pub(crate) static TEMPLATES: &[CoverTemplate] = &[
         name: tr::editor::cover_templates::big_number,
         layers: &[
             layer(
-                (0.5, 0.34, 0.5, 0.4),
-                (0.5, 0.3, 0.8, 0.24),
+                (0.5, 0.30, 0.46, 0.34),
+                (0.5, 0.30, 0.76, 0.22),
                 Slot::Text("3 个", YELLOW_BAND),
             ),
             layer(
-                (0.5, 0.74, 0.86, 0.2),
-                (0.5, 0.62, 0.88, 0.16),
+                (0.5, 0.64, 0.82, 0.22),
+                (0.5, 0.56, 0.84, 0.18),
                 Slot::Title(WHITE_OUTLINE),
             ),
         ],
@@ -241,13 +609,13 @@ pub(crate) static TEMPLATES: &[CoverTemplate] = &[
         name: tr::editor::cover_templates::question,
         layers: &[
             layer(
-                (0.32, 0.45, 0.58, 0.36),
-                (0.5, 0.22, 0.88, 0.22),
+                (0.32, 0.43, 0.54, 0.34),
+                (0.5, 0.24, 0.84, 0.22),
                 Slot::Title(RED_BAND),
             ),
             layer(
                 (0.76, 0.5, 0.0, 0.9),
-                (0.5, 0.5, 0.0, 0.56),
+                (0.5, 0.5, 0.0, 0.54),
                 Slot::Person {
                     side: TitleCardSubjectSide::Right,
                     expression: Expression::Confused,
@@ -257,6 +625,54 @@ pub(crate) static TEMPLATES: &[CoverTemplate] = &[
                 (0.62, 0.2, 0.0, 0.18),
                 (0.82, 0.42, 0.0, 0.1),
                 Slot::Sticker("red-question-mark"),
+            ),
+        ],
+    },
+    CoverTemplate {
+        id: "editorial_tag",
+        name: tr::editor::cover_templates::editorial_tag,
+        layers: &[
+            layer(
+                (0.5, 0.22, 0.34, 0.11),
+                (0.5, 0.22, 0.56, 0.08),
+                Slot::Text("实测干货", LIGHT_BAND),
+            ),
+            layer(
+                (0.5, 0.52, 0.82, 0.34),
+                (0.5, 0.48, 0.84, 0.28),
+                Slot::Title(WHITE_OUTLINE),
+            ),
+        ],
+    },
+    CoverTemplate {
+        id: "versus_hook",
+        name: tr::editor::cover_templates::versus_hook,
+        layers: &[
+            layer(
+                (0.5, 0.21, 0.38, 0.12),
+                (0.5, 0.24, 0.62, 0.09),
+                Slot::Text("实测对比", RED_BAND),
+            ),
+            layer(
+                (0.5, 0.52, 0.82, 0.34),
+                (0.5, 0.49, 0.84, 0.28),
+                Slot::Title(YELLOW_OUTLINE),
+            ),
+        ],
+    },
+    CoverTemplate {
+        id: "wechat_square",
+        name: tr::editor::cover_templates::wechat_square,
+        layers: &[
+            layer(
+                (0.5, 0.26, 0.36, 0.11),
+                (0.5, 0.30, 0.54, 0.08),
+                Slot::Text("建议收藏", YELLOW_BAND),
+            ),
+            layer(
+                (0.5, 0.52, 0.52, 0.32),
+                (0.5, 0.50, 0.80, 0.26),
+                Slot::Title(CYAN_OUTLINE),
             ),
         ],
     },
@@ -565,5 +981,77 @@ mod tests {
         assert!((pixels.0 / pixels.1 - 0.6).abs() < 1e-9);
         assert!((placed.center.y + placed.size.y / 2. - 1.).abs() < 1e-9);
         assert!(placed.center.x + placed.size.x / 2. <= 1. + 1e-9);
+    }
+
+    #[test]
+    fn platform_safe_zones_stay_normalised_and_wechat_profile_frame_is_square() {
+        for output in [(1920, 1080), (1080, 1440), (1080, 1260), (1080, 1920)] {
+            for zone in CoverSafeZone::all() {
+                let guides = zone.guides(output);
+                if zone == CoverSafeZone::Off {
+                    assert!(guides.is_empty());
+                    continue;
+                }
+                assert!(!guides.is_empty());
+                for guide in &guides {
+                    assert!(guide.x >= 0.0 && guide.y >= 0.0);
+                    assert!(guide.w > 0.0 && guide.h > 0.0);
+                    assert!(guide.x + guide.w <= 1.0 + 1e-9);
+                    assert!(guide.y + guide.h <= 1.0 + 1e-9);
+                }
+            }
+            let wechat_frame = CoverSafeZone::WeChatChannels
+                .guides(output)
+                .into_iter()
+                .find(|guide| guide.is_crop_frame)
+                .unwrap();
+            let px_w = wechat_frame.w * f64::from(output.0);
+            let px_h = wechat_frame.h * f64::from(output.1);
+            assert!((px_w - px_h).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn cover_export_presets_produce_exact_dimensions_and_cap_youtube_under_2mb() {
+        let mut source = image::RgbaImage::new(1920, 1080);
+        for (x, y, pixel) in source.enumerate_pixels_mut() {
+            let hash = x.wrapping_mul(2654435761) ^ y.wrapping_mul(2246822519);
+            *pixel = image::Rgba([
+                (hash & 0xff) as u8,
+                ((hash >> 8) & 0xff) as u8,
+                ((hash >> 16) & 0xff) as u8,
+                255,
+            ]);
+        }
+        let mut raw_png = Vec::new();
+        let encoder = image::codecs::png::PngEncoder::new(&mut raw_png);
+        image::ImageEncoder::write_image(
+            encoder,
+            source.as_raw(),
+            1920,
+            1080,
+            image::ExtendedColorType::Rgba8,
+        )
+        .unwrap();
+
+        for preset in [
+            CoverExportPreset::YouTubeJpg,
+            CoverExportPreset::BilibiliPng,
+            CoverExportPreset::XiaohongshuPng,
+            CoverExportPreset::WeChatFeedPng,
+            CoverExportPreset::WeChatSquarePng,
+        ] {
+            let (bytes, w, h) = encode_cover_export(raw_png.clone(), 1920, 1080, preset).unwrap();
+            let (expected_w, expected_h) = preset.target_dimensions().unwrap();
+            assert_eq!((w, h), (expected_w, expected_h));
+            let decoded = image::load_from_memory(&bytes).unwrap();
+            assert_eq!(
+                (decoded.width(), decoded.height()),
+                (expected_w, expected_h)
+            );
+            if preset == CoverExportPreset::YouTubeJpg {
+                assert!(bytes.len() <= YOUTUBE_MAX_BYTES, "bytes={}", bytes.len());
+            }
+        }
     }
 }
