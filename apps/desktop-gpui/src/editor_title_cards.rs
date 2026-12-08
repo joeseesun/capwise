@@ -175,10 +175,20 @@ struct PngDestination {
 
 impl PngDestination {
     fn capture(path: &Path, project: &Path, protected: &[PathBuf]) -> Result<Self, String> {
-        if !path
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
-        {
+        Self::capture_with_extension(path, project, protected, "png")
+    }
+
+    fn capture_with_extension(
+        path: &Path,
+        project: &Path,
+        protected: &[PathBuf],
+        expected_extension: &str,
+    ) -> Result<Self, String> {
+        let valid_ext = path.extension().is_some_and(|extension| {
+            extension.eq_ignore_ascii_case(expected_extension)
+                || (expected_extension == "jpg" && extension.eq_ignore_ascii_case("jpeg"))
+        });
+        if !valid_ext {
             return Err(tr::editor::title_cards::export_invalid_path().into());
         }
         let parent = path
@@ -414,15 +424,20 @@ impl EditorWindow {
             );
             return;
         };
-        let filename = match card.role {
-            TitleCardRole::Intro => "cover.png",
-            TitleCardRole::Outro => "outro.png",
-        };
+        let export_preset = crate::cover_templates::CoverExportPreset::load();
+        let filename = export_preset.default_filename(card.role);
+        let extension = export_preset.extension();
         let instance = self.instance.as_ref().unwrap();
         let metadata = instance.meta().clone();
         let instance = Arc::downgrade(instance);
         let project_path = self.project_path.clone();
-        let snapshot = self.project.clone();
+        let mut snapshot = self.project.clone();
+        let render_base = if let Some((aspect, base)) = export_preset.render_aspect_and_base() {
+            snapshot.aspect_ratio = Some(aspect);
+            base
+        } else {
+            XY::new(1920, 1920)
+        };
         let force = cfg!(target_os = "windows")
             || crate::store::load()
                 .export
@@ -444,15 +459,25 @@ impl EditorWindow {
                     {
                         return Ok(None);
                     }
+                    let extensions: &[&str] = if extension == "jpg" {
+                        &["jpg", "jpeg"]
+                    } else {
+                        &["png"]
+                    };
                     #[cfg(target_os = "macos")]
-                    let chosen = crate::platform::try_save_file_panel(filename, &["png"])?;
+                    let chosen = crate::platform::try_save_file_panel(filename, extensions)?;
                     #[cfg(not(target_os = "macos"))]
                     let chosen =
-                        crate::platform::save_file_panel_async(filename, &["png"], cx).await;
+                        crate::platform::save_file_panel_async(filename, extensions, cx).await;
                     let Some(chosen) = chosen else {
                         return Ok(None);
                     };
-                    let destination = PngDestination::capture(&chosen, &project_path, &[])?;
+                    let destination = PngDestination::capture_with_extension(
+                        &chosen,
+                        &project_path,
+                        &[],
+                        extension,
+                    )?;
                     if !this
                         .update_in(cx, |this, _, _| {
                             this.title_card_export_current(&request, &project_path, &instance)
@@ -482,7 +507,7 @@ impl EditorWindow {
                             root,
                             snapshot,
                             time,
-                            XY::new(1920, 1920),
+                            render_base,
                             force,
                         )
                         .await
@@ -500,8 +525,15 @@ impl EditorWindow {
                     }
                     cx.background_executor()
                         .spawn(async move {
-                            let staged = StagedPng::write(&destination, &image.png)?;
-                            Ok(Some((destination, staged, image.width, image.height)))
+                            let (bytes, out_w, out_h) =
+                                crate::cover_templates::encode_cover_export(
+                                    image.png,
+                                    image.width,
+                                    image.height,
+                                    export_preset,
+                                )?;
+                            let staged = StagedPng::write(&destination, &bytes)?;
+                            Ok(Some((destination, staged, out_w, out_h)))
                         })
                         .await
                 }
@@ -1135,9 +1167,9 @@ impl EditorWindow {
             return div().into_any_element();
         };
         let role = card.role;
-        let solid_color = match &card.background {
-            TitleCardBackground::Solid { color } => Some(color.clone()),
-            TitleCardBackground::ProjectImage { .. } => None,
+        let (solid_color, image_dim) = match &card.background {
+            TitleCardBackground::Solid { color } => (Some(color.clone()), None),
+            TitleCardBackground::ProjectImage { dim, .. } => (None, Some(*dim)),
         };
         let exporting = self.sidebar.title_cards.export_request.is_some();
         let dimensions = self.instance.as_ref().map(|instance| {
@@ -1224,7 +1256,9 @@ impl EditorWindow {
                                             this.update_title_card(index, window, cx, |segment| {
                                                 let card = segment.title_card.as_mut().unwrap();
                                                 card.background = TitleCardBackground::default();
-                                                card.hide_title = false;
+                                                if card.has_title_layer() {
+                                                    card.hide_title = false;
+                                                }
                                             });
                                         })),
                                 )
@@ -1268,9 +1302,94 @@ impl EditorWindow {
                                 &color,
                                 cx,
                             )
+                        }))
+                        .children(image_dim.map(|current_dim| {
+                            ui::Field::stacked(&theme, tr::editor::cover_templates::bg_dim()).child(
+                                div().flex().gap(px(6.)).children(
+                                    [0.0_f32, 0.2, 0.4, 0.6].into_iter().map(|level| {
+                                        let pct = (level * 100.0).round() as u32;
+                                        ui::EditorButton::plain(
+                                            &theme,
+                                            SharedString::from(format!("cover-bg-dim-{pct}")),
+                                        )
+                                        .choice(&theme)
+                                        .grow()
+                                        .height(px(26.))
+                                        .text_size(px(12.))
+                                        .label(format!("{pct}%"))
+                                        .pressed((current_dim - level).abs() < 0.05)
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.update_title_card(
+                                                    index,
+                                                    window,
+                                                    cx,
+                                                    move |segment| {
+                                                        if let TitleCardBackground::ProjectImage {
+                                                            dim,
+                                                            ..
+                                                        } = &mut segment
+                                                            .title_card
+                                                            .as_mut()
+                                                            .unwrap()
+                                                            .background
+                                                        {
+                                                            *dim = level;
+                                                        }
+                                                    },
+                                                );
+                                            }),
+                                        )
+                                    }),
+                                ),
+                            )
                         })),
                 ),
             )
+            .child({
+                let active_zone = crate::cover_templates::CoverSafeZone::load();
+                ui::Field::stacked(&theme, tr::editor::cover_templates::safe_zone()).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div().flex().flex_wrap().gap(px(6.)).children(
+                                crate::cover_templates::CoverSafeZone::all()
+                                    .into_iter()
+                                    .map(|zone| {
+                                        ui::EditorButton::plain(
+                                            &theme,
+                                            SharedString::from(format!("cover-safe-zone-{zone:?}")),
+                                        )
+                                        .choice(&theme)
+                                        .height(px(26.))
+                                        .text_size(px(12.))
+                                        .label(zone.label())
+                                        .pressed(active_zone == zone)
+                                        .on_click(
+                                            cx.listener(move |_, _, window, cx| {
+                                                zone.save();
+                                                cx.notify();
+                                                window.refresh();
+                                            }),
+                                        )
+                                    }),
+                            ),
+                        )
+                        .children(active_zone.hint().map(|hint| {
+                            div()
+                                .text_size(px(11.))
+                                .text_color(Hsla::from(theme.editor.text_2))
+                                .child(hint)
+                        }))
+                        .children(
+                            self.title_card_at_playhead(index)
+                                .then(|| self.render_cover_thumbnail_preview(active_zone, cx))
+                                .flatten(),
+                        ),
+                )
+            })
             .child(
                 ui::Field::stacked(&theme, tr::editor::cover_templates::templates())
                     .child(templates),
@@ -1290,7 +1409,40 @@ impl EditorWindow {
                     .child(error.clone())
             }))
             .child(divider())
-            .child(
+            .child({
+                let active_export = crate::cover_templates::CoverExportPreset::load();
+                ui::Field::stacked(&theme, tr::editor::cover_templates::export_format()).child(
+                    div().flex().flex_wrap().gap(px(6.)).children(
+                        crate::cover_templates::CoverExportPreset::all()
+                            .into_iter()
+                            .map(|preset| {
+                                ui::EditorButton::plain(
+                                    &theme,
+                                    SharedString::from(format!("cover-export-preset-{preset:?}")),
+                                )
+                                .choice(&theme)
+                                .height(px(26.))
+                                .text_size(px(11.))
+                                .label(preset.label())
+                                .pressed(active_export == preset)
+                                .on_click(cx.listener(
+                                    move |_, _, _, cx| {
+                                        preset.save();
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                    ),
+                )
+            })
+            .child({
+                let active_export = crate::cover_templates::CoverExportPreset::load();
+                let export_dims = active_export.target_dimensions().or(dimensions);
+                let format_tag = if active_export.extension() == "jpg" {
+                    "JPG (<2MB)"
+                } else {
+                    "PNG"
+                };
                 div()
                     .flex()
                     .items_center()
@@ -1311,13 +1463,8 @@ impl EditorWindow {
                                     TitleCardRole::Outro => tr::editor::title_cards::export_image(),
                                 }
                             })
-                            .when_some(dimensions, |button, (width, height)| {
-                                button.tooltip(
-                                    &theme,
-                                    tr::editor::title_cards::export_size(format!(
-                                        "{width} × {height}"
-                                    )),
-                                )
+                            .when_some(export_dims, |button, (width, height)| {
+                                button.tooltip(&theme, format!("{format_tag} · {width} × {height}"))
                             })
                             .disabled(
                                 exporting
@@ -1368,8 +1515,8 @@ impl EditorWindow {
                                     this.browse_title_card(role, window, cx);
                                 }
                             })),
-                    ),
-            )
+                    )
+            })
             .children(self.sidebar.title_cards.exported.as_ref().map(|message| {
                 div()
                     .text_size(px(12.))
@@ -1377,6 +1524,202 @@ impl EditorWindow {
                     .child(message.clone())
             }))
             .into_any_element()
+    }
+
+    fn render_cover_thumbnail_preview(
+        &self,
+        zone: crate::cover_templates::CoverSafeZone,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        use crate::cover_templates::CoverSafeZone;
+        let (frame, frame_size) = self.current_preview_frame(cx)?;
+        let theme = self.theme;
+        let paint_box = |frame: crate::editor_window::EditorPreviewFrame,
+                         src: (f32, f32),
+                         width: f32,
+                         height: f32| {
+            gpui::canvas(
+                |bounds, _, _| bounds,
+                move |_, bounds, window, _| {
+                    let src_aspect = (src.0 / src.1.max(1.)).max(0.05);
+                    let dst_w = f32::from(bounds.size.width).max(1.);
+                    let dst_h = f32::from(bounds.size.height).max(1.);
+                    let dst_aspect = dst_w / dst_h;
+                    let (draw_w, draw_h) = if src_aspect > dst_aspect {
+                        (dst_h * src_aspect, dst_h)
+                    } else {
+                        (dst_w, dst_w / src_aspect)
+                    };
+                    let draw_bounds = gpui::Bounds {
+                        origin: gpui::point(
+                            bounds.origin.x + px((dst_w - draw_w) * 0.5),
+                            bounds.origin.y + px((dst_h - draw_h) * 0.5),
+                        ),
+                        size: gpui::size(px(draw_w), px(draw_h)),
+                    };
+                    window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
+                        frame.paint(draw_bounds, px(0.), window);
+                    });
+                },
+            )
+            .w(px(width))
+            .h(px(height))
+        };
+
+        let preview = match zone {
+            CoverSafeZone::Off => {
+                let aspect = (frame_size.0 / frame_size.1.max(1.)).clamp(0.5, 2.2);
+                let (w, h) = if aspect >= 1.0 {
+                    (196., (196. / aspect).round())
+                } else {
+                    ((148. * aspect).round(), 148.)
+                };
+                div()
+                    .w(px(w))
+                    .h(px(h))
+                    .rounded(px(6.))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(Hsla::from(theme.editor.line))
+                    .child(paint_box(frame, frame_size, w, h))
+                    .into_any_element()
+            }
+            CoverSafeZone::YouTube => div()
+                .relative()
+                .w(px(196.))
+                .h(px(110.))
+                .rounded(px(6.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(Hsla::from(theme.editor.line))
+                .child(paint_box(frame, frame_size, 196., 110.))
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(5.))
+                        .bottom(px(5.))
+                        .px(px(4.))
+                        .py(px(1.))
+                        .rounded(px(3.))
+                        .bg(gpui::hsla(0., 0., 0., 0.82))
+                        .text_size(px(9.))
+                        .text_color(gpui::white())
+                        .child("02:18"),
+                )
+                .into_any_element(),
+            CoverSafeZone::Bilibili => div()
+                .relative()
+                .w(px(196.))
+                .h(px(122.))
+                .rounded(px(6.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(Hsla::from(theme.editor.line))
+                .child(paint_box(frame, frame_size, 196., 122.))
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(20.))
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .bg(gpui::hsla(0., 0., 0., 0.68))
+                        .text_size(px(9.))
+                        .text_color(gpui::white())
+                        .child("12.4万 · 856")
+                        .child("02:18"),
+                )
+                .into_any_element(),
+            CoverSafeZone::Xiaohongshu => div()
+                .w(px(126.))
+                .rounded(px(8.))
+                .overflow_hidden()
+                .bg(Hsla::from(theme.editor.card))
+                .border_1()
+                .border_color(Hsla::from(theme.editor.line))
+                .flex()
+                .flex_col()
+                .child(paint_box(frame, frame_size, 126., 168.))
+                .child(
+                    div()
+                        .px(px(6.))
+                        .py(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .text_size(px(9.))
+                        .text_color(Hsla::from(theme.editor.text_2))
+                        .child(tr::editor::cover_templates::feed_sample_title())
+                        .child("1.2k"),
+                )
+                .into_any_element(),
+            CoverSafeZone::WeChatChannels => {
+                let card = |frame: crate::editor_window::EditorPreviewFrame,
+                            w: f32,
+                            h: f32,
+                            caption: &'static str| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .w(px(w))
+                                .h(px(h))
+                                .rounded(px(6.))
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(Hsla::from(theme.editor.line))
+                                .child(paint_box(frame, frame_size, w, h)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(Hsla::from(theme.editor.text_2))
+                                .child(caption),
+                        )
+                };
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(px(8.))
+                    .child(card(
+                        frame.clone(),
+                        104.,
+                        121.,
+                        tr::editor::cover_templates::wechat_feed_card(),
+                    ))
+                    .child(card(
+                        frame,
+                        104.,
+                        104.,
+                        tr::editor::cover_templates::wechat_profile_card(),
+                    ))
+                    .into_any_element()
+            }
+        };
+
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(8.))
+                .rounded(px(8.))
+                .bg(Hsla::from(theme.editor.ctl))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(Hsla::from(theme.editor.text_2))
+                        .child(tr::editor::cover_templates::thumb_preview()),
+                )
+                .child(preview)
+                .into_any_element(),
+        )
     }
 }
 

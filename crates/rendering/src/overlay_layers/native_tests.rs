@@ -1366,3 +1366,92 @@ async fn inline_title_edit_keeps_background_and_metrics_without_hiding_exports()
             > 100
     );
 }
+
+#[tokio::test]
+async fn cover_text_layer_survives_repeated_resizing_then_moves_and_updates() {
+    let directory = tempfile::tempdir().unwrap();
+    let constants = constants(directory.path()).await;
+    let mut layers = RendererLayers::new(&constants.device, &constants.queue);
+    let mut project = project();
+    let mut card =
+        cap_project::TextSegment::new_title_card(cap_project::TitleCardRole::Intro, "录屏软件");
+    card.end = 3.0;
+    card.title_card.as_mut().unwrap().background = cap_project::TitleCardBackground::Solid {
+        color: "#000000".into(),
+    };
+    card.title_card
+        .as_mut()
+        .unwrap()
+        .layers
+        .push(cap_project::CoverLayer::new(
+            cap_project::LayerPose {
+                center: XY::new(0.32, 0.5),
+                size: XY::new(0.55, 0.28),
+                rotation: 0.0,
+                opacity: 1.0,
+            },
+            cap_project::CoverLayerKind::Title {
+                color: "#FFFFFF".into(),
+                stroke: Some("#111111".into()),
+                band: None,
+                font: None,
+            },
+        ));
+    project.timeline.as_mut().unwrap().text_segments.push(card);
+    let resolution = XY::new(960, 540);
+    let bright_centroid = |frame: &RenderedFrame| {
+        let bytes = pixels(frame);
+        let mut weight = 0.0;
+        let mut x = 0.0;
+        let mut count = 0usize;
+        for (index, pixel) in bytes.chunks_exact(4).enumerate() {
+            let value = f64::from(pixel[0].min(pixel[1]).min(pixel[2]));
+            if value > 180.0 {
+                weight += value;
+                x += (index % frame.width as usize) as f64 * value;
+                count += 1;
+            }
+        }
+        (count, if weight > 0.0 { x / weight } else { 0.0 })
+    };
+
+    for step in 0..40 {
+        let frac = step as f64 / 39.0;
+        let layer = &mut project.timeline.as_mut().unwrap().text_segments[0]
+            .title_card
+            .as_mut()
+            .unwrap()
+            .layers[0];
+        layer.pose.size = XY::new(0.25 + frac * 0.65, 0.12 + frac * 0.45);
+        let (frame, _) =
+            render_for(&constants, &project, &mut layers, 15, resolution, frames()).await;
+        let (count, _) = bright_centroid(&frame);
+        assert!(count > 100, "text disappeared at resize step {step}");
+    }
+
+    let seg = &mut project.timeline.as_mut().unwrap().text_segments[0];
+    seg.content = "录屏软件杀疯海外".into();
+    let layer = &mut seg.title_card.as_mut().unwrap().layers[0];
+    layer.pose.center = XY::new(0.28, 0.5);
+    layer.pose.size = XY::new(0.45, 0.25);
+    let (left_frame, _) =
+        render_for(&constants, &project, &mut layers, 15, resolution, frames()).await;
+    let (left_count, left_x) = bright_centroid(&left_frame);
+    assert!(left_count > 200);
+
+    project.timeline.as_mut().unwrap().text_segments[0]
+        .title_card
+        .as_mut()
+        .unwrap()
+        .layers[0]
+        .pose
+        .center = XY::new(0.72, 0.5);
+    let (right_frame, _) =
+        render_for(&constants, &project, &mut layers, 15, resolution, frames()).await;
+    let (right_count, right_x) = bright_centroid(&right_frame);
+    assert!(right_count > 200);
+    assert!(
+        right_x - left_x > 300.0,
+        "moved cover text stayed stuck: left_x={left_x}, right_x={right_x}"
+    );
+}

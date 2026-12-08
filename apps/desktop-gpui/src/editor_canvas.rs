@@ -327,35 +327,102 @@ fn overlay_resize_rect(
     delta: (f64, f64),
     dir_x: i8,
     dir_y: i8,
+    min_size: f64,
     targets: &SnapTargets,
     shift: bool,
 ) -> (NormRect, Vec<SnapGuide>) {
     let ndx = delta.0 / canvas.0.max(1.);
     let ndy = delta.1 / canvas.1.max(1.);
-    let mut w = start.w;
-    let mut h = start.h;
-    let mut cx = start.x + start.w / 2.;
-    let mut cy = start.y + start.h / 2.;
-    if dir_x != 0 {
-        w = (start.w + ndx * f64::from(dir_x)).max(0.01);
-        cx = start.x + start.w / 2. + ndx / 2.;
+    let mut left = start.x;
+    let mut right = start.x + start.w;
+    let mut top = start.y;
+    let mut bottom = start.y + start.h;
+    if dir_x < 0 {
+        left = (start.x + ndx).clamp(-0.5, (right - min_size).min(0.95));
+    } else if dir_x > 0 {
+        right = (start.x + start.w + ndx).clamp((left + min_size).max(0.05), 1.5);
     }
-    if dir_y != 0 {
-        h = (start.h + ndy * f64::from(dir_y)).max(0.01);
-        cy = start.y + start.h / 2. + ndy / 2.;
+    if dir_y < 0 {
+        top = (start.y + ndy).clamp(-0.5, (bottom - min_size).min(0.95));
+    } else if dir_y > 0 {
+        bottom = (start.y + start.h + ndy).clamp((top + min_size).max(0.05), 1.5);
     }
-    let rect = NormRect {
-        x: (cx - w / 2.).clamp(0., 1.),
-        y: (cy - h / 2.).clamp(0., 1.),
-        w,
-        h,
-    };
-    let guides = if shift {
-        Vec::new()
-    } else {
-        snap_moving_rect(rect, targets, 7. / canvas.0.max(1.), 7. / canvas.1.max(1.)).2
-    };
-    (rect, guides)
+    let mut guides = Vec::new();
+    if !shift {
+        let tx = SNAP_PX / canvas.0.max(1.);
+        let ty = SNAP_PX / canvas.1.max(1.);
+        if dir_x < 0
+            && let Some((dx, line)) = snap_axis(&[left], &targets.v, tx)
+            && right - (left + dx) >= min_size
+        {
+            left += dx;
+            guides.push(guide_for(
+                GuideAxis::V,
+                line,
+                NormRect {
+                    x: left,
+                    y: top,
+                    w: right - left,
+                    h: bottom - top,
+                },
+            ));
+        } else if dir_x > 0
+            && let Some((dx, line)) = snap_axis(&[right], &targets.v, tx)
+            && (right + dx) - left >= min_size
+        {
+            right += dx;
+            guides.push(guide_for(
+                GuideAxis::V,
+                line,
+                NormRect {
+                    x: left,
+                    y: top,
+                    w: right - left,
+                    h: bottom - top,
+                },
+            ));
+        }
+        if dir_y < 0
+            && let Some((dy, line)) = snap_axis(&[top], &targets.h, ty)
+            && bottom - (top + dy) >= min_size
+        {
+            top += dy;
+            guides.push(guide_for(
+                GuideAxis::H,
+                line,
+                NormRect {
+                    x: left,
+                    y: top,
+                    w: right - left,
+                    h: bottom - top,
+                },
+            ));
+        } else if dir_y > 0
+            && let Some((dy, line)) = snap_axis(&[bottom], &targets.h, ty)
+            && (bottom + dy) - top >= min_size
+        {
+            bottom += dy;
+            guides.push(guide_for(
+                GuideAxis::H,
+                line,
+                NormRect {
+                    x: left,
+                    y: top,
+                    w: right - left,
+                    h: bottom - top,
+                },
+            ));
+        }
+    }
+    (
+        NormRect {
+            x: left,
+            y: top,
+            w: (right - left).max(min_size),
+            h: (bottom - top).max(min_size),
+        },
+        guides,
+    )
 }
 
 fn overlay_nudge_center(rect: NormRect, direction: (f64, f64), shift: bool) -> XY<f64> {
@@ -728,6 +795,47 @@ impl EditorWindow {
         let Some(layout) = self.frame_layout.as_ref() else {
             return build_snap_targets(&rects, None);
         };
+        if let Some(card) = exclude.cover_card() {
+            for element in self.cover_elements(card) {
+                if element != exclude
+                    && let Some(rect) = self.element_rect(element)
+                {
+                    rects.push(rect);
+                }
+            }
+            let safe_zone = crate::cover_templates::CoverSafeZone::load();
+            let mut targets = build_snap_targets(&rects, safe_zone.margins());
+            for pos in [1. / 3., 2. / 3.] {
+                let line = SnapLine {
+                    pos,
+                    kind: SnapLineKind::Third,
+                    reference: None,
+                };
+                targets.v.push(line);
+                targets.h.push(line);
+            }
+            for guide in safe_zone.guides(self.cover_output()) {
+                for pos in [guide.x, guide.x + guide.w] {
+                    if pos > 0.001 && pos < 0.999 {
+                        targets.v.push(SnapLine {
+                            pos,
+                            kind: SnapLineKind::Margin,
+                            reference: None,
+                        });
+                    }
+                }
+                for pos in [guide.y, guide.y + guide.h] {
+                    if pos > 0.001 && pos < 0.999 {
+                        targets.h.push(SnapLine {
+                            pos,
+                            kind: SnapLineKind::Margin,
+                            reference: None,
+                        });
+                    }
+                }
+            }
+            return targets;
+        }
         if exclude != CanvasSelection::Display {
             rects.push(norm_rect(layout.display, layout));
         }
@@ -1130,12 +1238,15 @@ impl EditorWindow {
                     );
                 }
                 CanvasSelection::CoverLayer(..) | CanvasSelection::CoverSubject(_) => {
-                    let rect = if self.cover_keeps_shape(element) {
-                        image_resize_rect(start, size, delta, (dir_x, dir_y), 0., true)
+                    let (rect, guides) = if self.cover_keeps_shape(element) {
+                        (
+                            image_resize_rect(start, size, delta, (dir_x, dir_y), 0., true),
+                            Vec::new(),
+                        )
                     } else {
-                        overlay_resize_rect(start, size, delta, dir_x, dir_y, &targets, shift).0
+                        overlay_resize_rect(start, size, delta, dir_x, dir_y, 0.04, &targets, shift)
                     };
-                    self.snap_guides.clear();
+                    self.snap_guides = guides;
                     self.canvas_overlay_rect = Some(rect);
                     self.write_overlay_rect(element, rect, cx);
                 }
@@ -1165,7 +1276,7 @@ impl EditorWindow {
                             Vec::new(),
                         )
                     } else {
-                        overlay_resize_rect(start, size, delta, dir_x, dir_y, &targets, shift)
+                        overlay_resize_rect(start, size, delta, dir_x, dir_y, 0.02, &targets, shift)
                     };
                     self.snap_guides = guides;
                     self.canvas_overlay_rect = Some(rect);
@@ -1862,7 +1973,56 @@ impl EditorWindow {
             }
         }
         if let Some(card) = active_card {
-            for element in self.cover_elements(card) {
+            for guide in crate::cover_templates::CoverSafeZone::load().guides(self.cover_output()) {
+                let mut zone = div()
+                    .absolute()
+                    .left(px(guide.x as f32 * cw))
+                    .top(px(guide.y as f32 * ch))
+                    .w(px(guide.w as f32 * cw))
+                    .h(px(guide.h as f32 * ch));
+                if guide.is_crop_frame {
+                    zone = zone
+                        .border_1()
+                        .border_color(gpui::hsla(0.55, 0.9, 0.65, 0.72));
+                } else {
+                    zone = zone
+                        .bg(gpui::hsla(0.0, 0.85, 0.55, 0.22))
+                        .border_1()
+                        .border_color(gpui::hsla(0.0, 0.85, 0.62, 0.55));
+                }
+                if let Some(label) = guide.label {
+                    zone = zone.child(
+                        div()
+                            .absolute()
+                            .left(px(6.))
+                            .top(px(4.))
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(3.))
+                            .bg(gpui::hsla(0., 0., 0., 0.62))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(gpui::white())
+                            .child(label),
+                    );
+                }
+                layer = layer.child(zone);
+            }
+            let elements = self.cover_elements(card);
+            // Render the selected cover element last so its drag surface and
+            // resize handles stay reachable even when a higher cutout layer's
+            // transparent bounding corner overlaps it.
+            let ordered = elements
+                .iter()
+                .copied()
+                .filter(|element| self.canvas_selection != Some(*element))
+                .chain(
+                    elements
+                        .iter()
+                        .copied()
+                        .filter(|element| self.canvas_selection == Some(*element)),
+                );
+            for element in ordered {
                 if let Some(rect) = self.element_rect(element) {
                     let typing = self.canvas_text_edit.as_ref().is_some_and(|edit| {
                         CanvasSelection::CoverLayer(edit.index, edit.layer.unwrap_or(usize::MAX))
@@ -3053,6 +3213,64 @@ mod tests {
         let flush = NormRect { x: 0.7, ..rect };
         let center = caption_nudge_center(flush, (960., 540.), (1., 0.), true);
         assert!(near(center.x, 0.85));
+    }
+
+    #[test]
+    fn overlay_resize_anchors_opposite_edge_and_never_drifts_past_min_size() {
+        let start = NormRect {
+            x: 0.2,
+            y: 0.3,
+            w: 0.6,
+            h: 0.3,
+        };
+        let targets = SnapTargets::default();
+        // Dragging the left handle past the right edge keeps the right edge
+        // pinned at 0.8 and clamps width to min_size instead of flying away.
+        let (shrunk, _) = overlay_resize_rect(
+            start,
+            (1000., 500.),
+            (900., 0.),
+            -1,
+            0,
+            0.04,
+            &targets,
+            true,
+        );
+        assert!(near(shrunk.w, 0.04));
+        assert!(near(shrunk.x + shrunk.w, 0.8));
+        assert!(near(shrunk.y, 0.3));
+        assert!(near(shrunk.h, 0.3));
+
+        // Dragging the left handle beyond the left frame edge keeps the right
+        // edge pinned at 0.8 instead of shifting it right.
+        let (expanded, _) = overlay_resize_rect(
+            start,
+            (1000., 500.),
+            (-300., 0.),
+            -1,
+            0,
+            0.04,
+            &targets,
+            true,
+        );
+        assert!(near(expanded.x, -0.1));
+        assert!(near(expanded.x + expanded.w, 0.8));
+
+        // Dragging the right handle near a snap line snaps that edge cleanly.
+        let snap_targets = build_snap_targets(&[], Some((0.05, 0.05)));
+        let (snapped, guides) = overlay_resize_rect(
+            start,
+            (1000., 500.),
+            (147., 0.),
+            1,
+            0,
+            0.04,
+            &snap_targets,
+            false,
+        );
+        assert!(near(snapped.x, 0.2));
+        assert!(near(snapped.x + snapped.w, 0.95));
+        assert!(!guides.is_empty());
     }
 }
 

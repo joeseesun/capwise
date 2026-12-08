@@ -1505,6 +1505,7 @@ impl CaptionsLayer {
             });
         }
 
+        self.text_atlas.trim();
         match self.text_renderer.prepare(
             device,
             queue,
