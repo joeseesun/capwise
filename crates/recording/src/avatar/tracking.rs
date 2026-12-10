@@ -89,6 +89,72 @@ impl HeadFilter {
     }
 }
 
+#[derive(Default)]
+pub(super) struct GazeFilter {
+    axes: [Axis; 2],
+    last_sample: Option<f64>,
+}
+
+impl GazeFilter {
+    pub(super) fn update(&mut self, observed: [Option<f32>; 2], time: f64) -> [f32; 2] {
+        let dt = self
+            .last_sample
+            .replace(time)
+            .map(|last| time - last)
+            .filter(|dt| *dt > 0. && *dt <= 0.30)
+            .unwrap_or(1. / 30.)
+            .clamp(1. / 120., 0.1) as f32;
+        let deadzone = |v: f32| {
+            let abs = v.abs();
+            if abs < 0.06 {
+                0.
+            } else {
+                v.signum() * ((abs - 0.06) / 0.94)
+            }
+        };
+        let x = observed[0]
+            .filter(|v| v.is_finite())
+            .map(|v| deadzone(v.clamp(-1., 1.)))
+            .unwrap_or(self.axes[0].value * 0.9);
+        let y = observed[1]
+            .filter(|v| v.is_finite())
+            .map(|v| deadzone(v.clamp(-1., 1.)))
+            .unwrap_or(self.axes[1].value * 0.9);
+        [self.axes[0].update(x, dt), self.axes[1].update(y, dt)]
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ExpressionCalibrator {
+    neutral_brows: [Option<f32>; 2],
+    neutral_smile: Option<f32>,
+}
+
+impl ExpressionCalibrator {
+    pub(super) fn brow(&mut self, side: usize, observed: Option<f32>) -> f32 {
+        let Some(height) = observed.filter(|v| v.is_finite() && (0.04..=0.55).contains(v)) else {
+            return 0.;
+        };
+        let baseline = self.neutral_brows[side].get_or_insert(height);
+        *baseline += (height - *baseline).clamp(-0.015, 0.015) * 0.025;
+        ((height - *baseline) / 0.065).clamp(-1., 1.)
+    }
+
+    pub(super) fn smile(&mut self, observed: Option<f32>, mouth_open: f32) -> f32 {
+        let Some(lift) = observed.filter(|v| v.is_finite() && (-0.5..=0.6).contains(v)) else {
+            return 0.;
+        };
+        if mouth_open < 0.12 {
+            let baseline = self.neutral_smile.get_or_insert(lift);
+            if lift <= *baseline + 0.04 {
+                *baseline += (lift - *baseline).clamp(-0.02, 0.02) * 0.03;
+            }
+        }
+        let baseline = self.neutral_smile.unwrap_or(0.);
+        ((lift - baseline - 0.015) / 0.14).clamp(0., 1.)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +219,22 @@ mod tests {
             (recovered - 0.35).abs() < 0.25,
             "reacquisition: {recovered}"
         );
+    }
+
+    #[test]
+    fn gaze_and_expression_calibrator_filter_jitter_and_detect_smile() {
+        let mut gaze = GazeFilter::default();
+        assert_eq!(gaze.update([Some(0.03), Some(-0.02)], 0.), [0., 0.]);
+        let mut gx = 0.;
+        for step in 1..=10 {
+            [gx, _] = gaze.update([Some(0.8), Some(0.)], f64::from(step) / 30.);
+        }
+        assert!(gx > 0.55, "gaze response: {gx}");
+
+        let mut expr = ExpressionCalibrator::default();
+        assert_eq!(expr.smile(Some(0.02), 0.), 0.);
+        assert!(expr.smile(Some(0.15), 0.1) > 0.7);
+        assert!(expr.brow(0, Some(0.22)).abs() < 0.01);
+        assert!(expr.brow(0, Some(0.29)) > 0.8);
     }
 }

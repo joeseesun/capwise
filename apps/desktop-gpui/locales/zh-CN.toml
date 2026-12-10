@@ -4263,6 +4263,12 @@ fox = "小狐狸"
 raven = "黑鸦"
 retro_robot = "复古机器人"
 silver_presenter = "银发皮衣"
+studio_live = "星语 2.5D"
+cyber_neko = "潮玩猫耳 2.5D"
+sakura_live = "绯樱 2.5D"
+kaito_live = "极客凯 2.5D"
+haru_live = "晴川 2.5D"
+ren_live = "银锋 2.5D"
 
 [editor.cover_templates]
 canvas_hint = "拖动调整位置 · 双击修改文字"

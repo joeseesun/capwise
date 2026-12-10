@@ -1915,12 +1915,15 @@ impl Message<NewNativeFrame> for CameraFeed {
                     return;
                 };
                 let frame = match worker
-                    .render(
-                        msg.0,
+                    .render(crate::avatar::RenderJob {
+                        frame: msg.0,
                         kind,
-                        crate::avatar::AvatarControl::split_at(snapshot),
-                        !self.senders.is_empty(),
-                    )
+                        split: crate::avatar::AvatarControl::split_at(snapshot),
+                        transparent: crate::avatar::AvatarControl::transparent_at(snapshot),
+                        voice: self.avatar.voice(),
+                        custom_pack: self.avatar.custom_pack(),
+                        ffmpeg: !self.senders.is_empty(),
+                    })
                     .await
                 {
                     Ok(frame) => frame,

@@ -1752,6 +1752,7 @@ pub struct CameraWindow {
     layout_menu: Option<ui::MenuState>,
     avatar_menu: Option<ui::MenuState>,
     avatar: cap_recording::avatar::AvatarKind,
+    avatar_pack: Option<std::path::PathBuf>,
     layout_focus: gpui::FocusHandle,
     resizing: Option<ResizeDrag>,
     hovered_handle: Option<ResizeCorner>,
@@ -2031,6 +2032,7 @@ impl CameraWindow {
             layout_menu: None,
             avatar_menu: None,
             avatar: store::load().camera_avatar,
+            avatar_pack: store::load().camera_avatar_pack,
             layout_focus: cx.focus_handle(),
             resizing: None,
             hovered_handle: None,
@@ -2858,36 +2860,72 @@ impl CameraWindow {
             )
     }
 
-    fn avatar_choices(&self) -> [cap_recording::avatar::AvatarKind; 5] {
+    fn avatar_choices(
+        &self,
+    ) -> Vec<(
+        cap_recording::avatar::AvatarKind,
+        Option<cap_recording::avatar::RigPackSummary>,
+    )> {
         use cap_recording::avatar::AvatarKind;
         let legacy = match self.avatar {
             AvatarKind::Bear | AvatarKind::Fox => self.avatar,
             _ => AvatarKind::Cat,
         };
-        [
+        let mut choices: Vec<_> = [
             AvatarKind::Camera,
-            AvatarKind::RetroRobot,
             AvatarKind::SilverPresenter,
+            AvatarKind::StudioLive,
+            AvatarKind::CyberNeko,
+            AvatarKind::SakuraLive,
+            AvatarKind::KaitoLive,
+            AvatarKind::HaruLive,
+            AvatarKind::RenLive,
+            AvatarKind::RetroRobot,
             AvatarKind::Raven,
             legacy,
         ]
+        .into_iter()
+        .map(|kind| (kind, None))
+        .collect();
+        for pack in cap_recording::avatar::discover_custom_packs(&store::avatars_dir()) {
+            choices.push((AvatarKind::CustomRig, Some(pack)));
+        }
+        choices
     }
 
     fn avatar_items(&self) -> Vec<ui::MenuItem> {
         use cap_recording::avatar::AvatarKind;
         self.avatar_choices()
             .into_iter()
-            .map(|kind| {
-                let label = match kind {
-                    AvatarKind::Camera => tr::camera::avatar::camera(),
-                    AvatarKind::Cat => tr::camera::avatar::cat(),
-                    AvatarKind::Bear => tr::camera::avatar::bear(),
-                    AvatarKind::Fox => tr::camera::avatar::fox(),
-                    AvatarKind::Raven => tr::camera::avatar::raven(),
-                    AvatarKind::RetroRobot => tr::camera::avatar::retro_robot(),
-                    AvatarKind::SilverPresenter => tr::camera::avatar::silver_presenter(),
+            .map(|(kind, pack)| {
+                let (label, active) = match (kind, pack) {
+                    (AvatarKind::CustomRig, Some(pack)) => {
+                        let active = self.avatar == AvatarKind::CustomRig
+                            && self.avatar_pack.as_deref() == Some(pack.dir.as_path());
+                        (pack.name, active)
+                    }
+                    (kind, _) => {
+                        let label = match kind {
+                            AvatarKind::Camera => tr::camera::avatar::camera(),
+                            AvatarKind::StudioLive | AvatarKind::CustomRig => {
+                                tr::camera::avatar::studio_live()
+                            }
+                            AvatarKind::CyberNeko => tr::camera::avatar::cyber_neko(),
+                            AvatarKind::SakuraLive => tr::camera::avatar::sakura_live(),
+                            AvatarKind::KaitoLive => tr::camera::avatar::kaito_live(),
+                            AvatarKind::HaruLive => tr::camera::avatar::haru_live(),
+                            AvatarKind::RenLive => tr::camera::avatar::ren_live(),
+                            AvatarKind::Cat => tr::camera::avatar::cat(),
+                            AvatarKind::Bear => tr::camera::avatar::bear(),
+                            AvatarKind::Fox => tr::camera::avatar::fox(),
+                            AvatarKind::Raven => tr::camera::avatar::raven(),
+                            AvatarKind::RetroRobot => tr::camera::avatar::retro_robot(),
+                            AvatarKind::SilverPresenter => tr::camera::avatar::silver_presenter(),
+                        };
+                        (label.to_string(), self.avatar == kind)
+                    }
                 };
-                ui::MenuItem::new(label, self.avatar == kind)
+                ui::MenuItem::new(label, active)
             })
             .collect()
     }
@@ -2900,15 +2938,19 @@ impl CameraWindow {
             cx.notify();
             return;
         }
-        if let Some(kind) = self.avatar_choices().get(index).copied() {
+        if let Some((kind, pack)) = self.avatar_choices().get(index).cloned() {
+            let pack_dir = pack.map(|p| p.dir);
             self.avatar = kind;
+            self.avatar_pack = pack_dir.clone();
             if kind.uses_illustration() && self.state.shape != CameraShape::Round {
                 self.mutate_state(window, cx, |state| state.shape = CameraShape::Round);
             }
             clear_parked_camera_preview(cx);
             #[cfg(any(target_os = "macos", windows))]
             {
-                Feeds::global(cx).update(cx, |feeds, cx| feeds.set_avatar(kind, cx));
+                Feeds::global(cx).update(cx, |feeds, cx| {
+                    feeds.set_avatar_pack(kind, pack_dir, cx);
+                });
                 #[cfg(target_os = "macos")]
                 {
                     self.convert_rebuilds += 1;

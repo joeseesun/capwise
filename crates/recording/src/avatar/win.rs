@@ -1,6 +1,6 @@
 use super::{
-    AvatarFrame, AvatarKind,
-    animator::{Animator, CANVAS_HEIGHT},
+    AvatarFrame, AvatarKind, VoiceState,
+    animator::{Animator, DrawRequest},
     face,
 };
 use crate::output_pipeline::{MjpegDecoder, NativeCameraFrame, camera_frame_to_ffmpeg};
@@ -8,27 +8,31 @@ use anyhow::{Context, anyhow};
 use cap_camera_windows::PixelFormat;
 use cap_mediafoundation_utils::IMFMediaBufferExt;
 use ffmpeg::{format::Pixel, frame::Video, software::scaling};
+use std::path::PathBuf;
 use windows::Win32::Media::MediaFoundation::MFCreateMemoryBuffer;
 
 const TRACKING_MAX_SIDE: u32 = 640;
 // ONNX Runtime's CPU kernels need a deep stack; see the segmentation thread.
 const WORKER_STACK_SIZE: usize = 16 * 1024 * 1024;
 
-struct Job {
-    frame: NativeCameraFrame,
-    kind: AvatarKind,
-    split: bool,
-    ffmpeg: bool,
+pub(crate) struct RenderJob {
+    pub frame: NativeCameraFrame,
+    pub kind: AvatarKind,
+    pub split: bool,
+    pub transparent: bool,
+    pub voice: VoiceState,
+    pub custom_pack: Option<PathBuf>,
+    pub ffmpeg: bool,
 }
 
 pub(crate) struct AvatarWorker {
-    input: flume::Sender<Job>,
+    input: flume::Sender<RenderJob>,
     output: flume::Receiver<anyhow::Result<AvatarFrame>>,
 }
 
 impl AvatarWorker {
     pub fn new() -> anyhow::Result<Self> {
-        let (input, jobs) = flume::bounded::<Job>(1);
+        let (input, jobs) = flume::bounded::<RenderJob>(1);
         let (results, output) = flume::bounded(1);
         std::thread::Builder::new()
             .name("cartoon-camera".into())
@@ -45,21 +49,8 @@ impl AvatarWorker {
         Ok(Self { input, output })
     }
 
-    pub async fn render(
-        &self,
-        frame: NativeCameraFrame,
-        kind: AvatarKind,
-        split: bool,
-        ffmpeg: bool,
-    ) -> anyhow::Result<AvatarFrame> {
-        self.input
-            .send_async(Job {
-                frame,
-                kind,
-                split,
-                ffmpeg,
-            })
-            .await?;
+    pub async fn render(&self, job: RenderJob) -> anyhow::Result<AvatarFrame> {
+        self.input.send_async(job).await?;
         self.output.recv_async().await?
     }
 }
@@ -159,7 +150,7 @@ impl Renderer {
         Ok(points.as_deref().and_then(face::mesh::observe))
     }
 
-    fn render(&mut self, job: Job) -> anyhow::Result<AvatarFrame> {
+    fn render(&mut self, job: RenderJob) -> anyhow::Result<AvatarFrame> {
         let camera = camera_frame_to_ffmpeg(&job.frame, &mut self.mjpeg)?;
         let pts = job.frame.timestamp.signed_duration_since_secs(self.start);
         if self.animator.advance(pts) {
@@ -167,10 +158,16 @@ impl Renderer {
             self.animator.observe(observation);
         }
         let (width, height) = (job.frame.width, job.frame.height);
-        let canvas = self
-            .animator
-            .draw(job.kind, job.split, width as usize, height as usize)?;
-        let mut art = Video::new(Pixel::RGBA, canvas.width(), CANVAS_HEIGHT);
+        let canvas = self.animator.draw(DrawRequest {
+            kind: job.kind,
+            split: job.split,
+            transparent: job.transparent,
+            voice: job.voice,
+            custom_pack: job.custom_pack.as_deref(),
+            width: width as usize,
+            height: height as usize,
+        })?;
+        let mut art = Video::new(Pixel::RGBA, canvas.width(), canvas.height());
         let stride = art.stride(0);
         let row = canvas.width() as usize * 4;
         for (to, from) in art

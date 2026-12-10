@@ -856,11 +856,25 @@ impl MicLevel {
 impl Feeds {
     #[cfg(any(target_os = "macos", windows))]
     pub fn set_avatar(&mut self, kind: cap_recording::avatar::AvatarKind, cx: &mut Context<Self>) {
+        self.set_avatar_pack(kind, None, cx);
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    pub fn set_avatar_pack(
+        &mut self,
+        kind: cap_recording::avatar::AvatarKind,
+        custom_pack: Option<std::path::PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        self.avatar.set_custom_pack(custom_pack.clone());
         self.avatar.set(kind);
         let avatar = self.avatar.clone();
         cx.background_executor()
             .spawn(async move {
-                crate::store::update(|state| state.camera_avatar = avatar.kind());
+                crate::store::update(|state| {
+                    state.camera_avatar = avatar.kind();
+                    state.camera_avatar_pack = avatar.custom_pack();
+                });
             })
             .detach();
         self.camera_preview_not_before = Some(cap_timestamp::Timestamps::now());
@@ -883,8 +897,10 @@ impl Feeds {
         });
         #[cfg(any(target_os = "macos", windows))]
         let avatar = {
+            let saved = crate::store::load();
             let control = Arc::new(cap_recording::avatar::AvatarControl::default());
-            control.set(crate::store::load().camera_avatar);
+            control.set_custom_pack(saved.camera_avatar_pack);
+            control.set(saved.camera_avatar);
             control
         };
         let feeds = cx.new(|_| Self {
@@ -1449,6 +1465,8 @@ impl Feeds {
     }
 
     fn set_mic_level(&mut self, levels: MeterLevels, cx: &mut Context<Self>) {
+        #[cfg(any(target_os = "macos", windows))]
+        self.avatar.set_voice_db(levels.peak, levels.recent);
         self.mic_level_shown.store(levels.pack(), Ordering::Release);
         self.mic_level.update(cx, |level, cx| level.set(levels, cx));
     }
@@ -1573,6 +1591,8 @@ impl Feeds {
             shown: self.mic_level_shown.clone(),
             latest: latest.clone(),
             wake,
+            #[cfg(any(target_os = "macos", windows))]
+            avatar: self.avatar.clone(),
         };
         let executor = cx.background_executor().clone();
         let meter = cx.background_executor().spawn(async move {
@@ -1732,6 +1752,8 @@ struct MeterSender {
     shown: Arc<AtomicU64>,
     latest: Arc<AtomicU64>,
     wake: flume::Sender<()>,
+    #[cfg(any(target_os = "macos", windows))]
+    avatar: Arc<cap_recording::avatar::AvatarControl>,
 }
 
 impl MeterSender {
@@ -1748,6 +1770,8 @@ impl MeterSender {
     }
 
     fn publish(&self, level: MeterLevels) {
+        #[cfg(any(target_os = "macos", windows))]
+        self.avatar.set_voice_db(level.peak, level.recent);
         let bits = level.pack();
         self.latest.store(bits, Ordering::Release);
         if bits != self.shown.load(Ordering::Acquire) {
@@ -1937,6 +1961,8 @@ mod tests {
             shown: shown.clone(),
             latest: latest.clone(),
             wake,
+            #[cfg(any(target_os = "macos", windows))]
+            avatar: Arc::new(cap_recording::avatar::AvatarControl::default()),
         };
         let start = Instant::now();
         let at = |callback: u64| start + Duration::from_micros(callback * 10_667);
@@ -1971,6 +1997,8 @@ mod tests {
             shown,
             latest: latest.clone(),
             wake,
+            #[cfg(any(target_os = "macos", windows))]
+            avatar: Arc::new(cap_recording::avatar::AvatarControl::default()),
         };
         let now = Instant::now();
         sender.push(now, -12.0);
@@ -2000,6 +2028,8 @@ mod tests {
             shown: shown.clone(),
             latest: latest.clone(),
             wake,
+            #[cfg(any(target_os = "macos", windows))]
+            avatar: Arc::new(cap_recording::avatar::AvatarControl::default()),
         };
         let start = Instant::now();
         let at = |callback: u64| start + Duration::from_micros(callback * 10_667);

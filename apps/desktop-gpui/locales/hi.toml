@@ -4098,6 +4098,12 @@ fox = "लोमड़ी"
 raven = "काला कौआ"
 retro_robot = "रेट्रो रोबोट"
 silver_presenter = "सफ़ेद बालों वाला प्रस्तुतकर्ता"
+studio_live = "मीना (2.5D)"
+cyber_neko = "साइबर नेको (2.5D)"
+sakura_live = "साकुरा (2.5D)"
+kaito_live = "काइटो (2.5D)"
+haru_live = "हारू (2.5D)"
+ren_live = "रेन (2.5D)"
 
 [editor.cover_templates]
 canvas_hint = "खिसकाने के लिए खींचें · टेक्स्ट बदलने के लिए डबल-क्लिक करें"

@@ -4098,6 +4098,12 @@ fox = "キツネ"
 raven = "ワタリガラス"
 retro_robot = "レトロロボット"
 silver_presenter = "銀髪のプレゼンター"
+studio_live = "ミナ (2.5D)"
+cyber_neko = "サイバーネコ (2.5D)"
+sakura_live = "サクラ (2.5D)"
+kaito_live = "カイト (2.5D)"
+haru_live = "ハル (2.5D)"
+ren_live = "レン (2.5D)"
 
 [editor.cover_templates]
 canvas_hint = "ドラッグで移動 · テキストをダブルクリックして編集"

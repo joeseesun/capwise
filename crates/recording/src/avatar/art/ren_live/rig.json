@@ -1,0 +1,337 @@
+{
+  "schemaVersion": 1,
+  "id": "ren-live",
+  "name": "Ren (2.5D)",
+  "nameZh": "银锋 2.5D",
+  "canvas": {
+    "width": 896,
+    "height": 896
+  },
+  "pivots": {
+    "neck": [
+      0.49833,
+      0.64286
+    ],
+    "head": [
+      0.49833,
+      0.47063
+    ],
+    "eyeL": [
+      0.42299,
+      0.38002
+    ],
+    "eyeR": [
+      0.57366,
+      0.38002
+    ],
+    "mouth": [
+      0.5,
+      0.52455
+    ]
+  },
+  "framing": {
+    "bubble": [
+      0.1183,
+      0.0106,
+      0.76,
+      0.76
+    ],
+    "split": [
+      0.04,
+      0.02,
+      0.92,
+      0.96
+    ]
+  },
+  "backdrop": [
+    237,
+    240,
+    246,
+    255
+  ],
+  "physics": [
+    {
+      "id": "body",
+      "segments": 1,
+      "stiffness": 18.0,
+      "damping": 5.8,
+      "gain": 0.4,
+      "gravity": 0.12,
+      "driver": "voice"
+    },
+    {
+      "id": "hair_side_l",
+      "segments": 2,
+      "stiffness": 22.0,
+      "damping": 4.8,
+      "gain": 1.1,
+      "gravity": 0.38,
+      "driver": "head"
+    },
+    {
+      "id": "hair_side_r",
+      "segments": 2,
+      "stiffness": 22.0,
+      "damping": 4.8,
+      "gain": 1.1,
+      "gravity": 0.38,
+      "driver": "head"
+    }
+  ],
+  "parts": [
+    {
+      "id": "torso",
+      "role": "torso",
+      "src": "parts/torso.webp",
+      "zIndex": 2,
+      "bounds": [
+        35,
+        459,
+        826,
+        437
+      ],
+      "pivot": [
+        0.5,
+        0.756138
+      ],
+      "mesh": [
+        10,
+        12
+      ],
+      "parallax": [
+        0.0,
+        0.0
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": false
+    },
+    {
+      "id": "neck_shadow",
+      "role": "neckShadow",
+      "src": "parts/neck_shadow.webp",
+      "zIndex": 3,
+      "bounds": [
+        396,
+        523,
+        102,
+        51
+      ],
+      "pivot": [
+        0.498884,
+        0.612165
+      ],
+      "mesh": [
+        6,
+        6
+      ],
+      "parallax": [
+        0.0,
+        0.0
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": false
+    },
+    {
+      "id": "face_base",
+      "role": "faceBase",
+      "src": "parts/face_base.webp",
+      "zIndex": 6,
+      "bounds": [
+        203,
+        55,
+        483,
+        500
+      ],
+      "pivot": [
+        0.496094,
+        0.340402
+      ],
+      "mesh": [
+        14,
+        14
+      ],
+      "parallax": [
+        0.18,
+        0.14
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": true
+    },
+    {
+      "id": "blush",
+      "role": "blush",
+      "src": "parts/blush.webp",
+      "zIndex": 8,
+      "bounds": [
+        328,
+        400,
+        238,
+        44
+      ],
+      "pivot": [
+        0.498884,
+        0.470982
+      ],
+      "mesh": [
+        6,
+        4
+      ],
+      "parallax": [
+        0.18,
+        0.14
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": true
+    },
+    {
+      "id": "eye_l_closed",
+      "role": "eyeClosedL",
+      "src": "parts/eye_l_closed.webp",
+      "zIndex": 16,
+      "bounds": [
+        303,
+        270,
+        153,
+        142
+      ],
+      "pivot": [
+        0.423549,
+        0.38058
+      ],
+      "mesh": [
+        8,
+        6
+      ],
+      "parallax": [
+        0.18,
+        0.14
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": true
+    },
+    {
+      "id": "eye_r_closed",
+      "role": "eyeClosedR",
+      "src": "parts/eye_r_closed.webp",
+      "zIndex": 17,
+      "bounds": [
+        438,
+        270,
+        153,
+        142
+      ],
+      "pivot": [
+        0.574219,
+        0.38058
+      ],
+      "mesh": [
+        8,
+        6
+      ],
+      "parallax": [
+        0.18,
+        0.14
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": true
+    },
+    {
+      "id": "mouth_lip_open",
+      "role": "mouthLipOpen",
+      "src": "parts/mouth_lip_open.webp",
+      "zIndex": 32,
+      "bounds": [
+        388,
+        434,
+        121,
+        78
+      ],
+      "pivot": [
+        0.500558,
+        0.527902
+      ],
+      "mesh": [
+        8,
+        6
+      ],
+      "parallax": [
+        0.18,
+        0.14
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": true
+    },
+    {
+      "id": "hair_side_l",
+      "role": "hairSideL",
+      "src": "parts/hair_side_l.webp",
+      "zIndex": 40,
+      "bounds": [
+        62,
+        505,
+        274,
+        270
+      ],
+      "pivot": [
+        0.222098,
+        0.714286
+      ],
+      "mesh": [
+        8,
+        12
+      ],
+      "parallax": [
+        0.22,
+        0.16
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": true,
+      "physicsChain": "hair_side_l"
+    },
+    {
+      "id": "hair_side_r",
+      "role": "hairSideR",
+      "src": "parts/hair_side_r.webp",
+      "zIndex": 41,
+      "bounds": [
+        558,
+        502,
+        277,
+        275
+      ],
+      "pivot": [
+        0.777344,
+        0.713728
+      ],
+      "mesh": [
+        8,
+        12
+      ],
+      "parallax": [
+        0.22,
+        0.16
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": true,
+      "physicsChain": "hair_side_r"
+    }
+  ]
+}

@@ -40,6 +40,9 @@ ffmpeg = { workspace = true }
 serde = { workspace = true }
 futures = { workspace = true }
 anyhow = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { version = "1.7", features = ["derive"] }
+pollster = "0.4.0"
 
 serde_json = { version = "1", features = ["float_roundtrip"] }
 libc = "0.2"

@@ -4098,6 +4098,12 @@ fox = "Renard"
 raven = "Corbeau"
 retro_robot = "Robot rétro"
 silver_presenter = "Présentateur aux cheveux argentés"
+studio_live = "Mina (2.5D)"
+cyber_neko = "Cyber Neko (2.5D)"
+sakura_live = "Sakura (2.5D)"
+kaito_live = "Kaito (2.5D)"
+haru_live = "Haru (2.5D)"
+ren_live = "Ren (2.5D)"
 
 [editor.cover_templates]
 canvas_hint = "Glissez pour déplacer · Double-cliquez sur le texte pour le modifier"
