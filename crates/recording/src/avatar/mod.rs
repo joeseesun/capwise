@@ -235,7 +235,6 @@ impl AvatarControl {
     }
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pose {
     pub yaw: f32,
@@ -255,7 +254,6 @@ pub(crate) struct Pose {
     pub voice_energy: f32,
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
 impl Default for Pose {
     fn default() -> Self {
         Self {
@@ -278,7 +276,6 @@ impl Default for Pose {
     }
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
 impl Pose {
     pub fn approach(&mut self, next: Self, dt: f32) {
         fn blend(current: &mut f32, target: f32, hz: f32, dt: f32) {
