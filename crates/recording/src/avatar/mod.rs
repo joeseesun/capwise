@@ -7,7 +7,6 @@ use std::{
 
 #[cfg(any(target_os = "macos", windows, test))]
 mod animator;
-#[cfg(any(target_os = "macos", windows, test))]
 mod bezier;
 #[cfg(any(target_os = "macos", windows, test))]
 mod cat;
@@ -28,7 +27,6 @@ mod macos;
 mod motion;
 #[cfg(any(target_os = "macos", windows, test))]
 mod paint;
-#[cfg(any(target_os = "macos", windows, test))]
 mod physics;
 pub mod rig;
 #[cfg(any(target_os = "macos", windows, test))]

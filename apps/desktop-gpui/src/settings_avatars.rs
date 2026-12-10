@@ -6,7 +6,9 @@ use gpui::{
     StyledImage, div, img, prelude::FluentBuilder, px,
 };
 
-use crate::{feeds::Feeds, i18n::tr, settings_window::SettingsWindow, store, ui};
+#[cfg(any(target_os = "macos", windows))]
+use crate::feeds::Feeds;
+use crate::{i18n::tr, settings_window::SettingsWindow, store, ui};
 
 #[derive(Default)]
 pub(crate) struct AvatarSettingsState {
