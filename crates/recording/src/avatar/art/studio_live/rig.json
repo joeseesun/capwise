@@ -80,83 +80,27 @@
   ],
   "parts": [
     {
-      "id": "torso",
-      "role": "torso",
-      "src": "parts/torso.webp",
-      "zIndex": 2,
-      "bounds": [
-        63,
-        471,
-        770,
-        425
-      ],
-      "pivot": [
-        0.5,
-        0.762835
-      ],
-      "mesh": [
-        10,
-        12
-      ],
-      "parallax": [
-        0.0,
-        0.0
-      ],
-      "opacity": 1.0,
-      "overBangsAlpha": 0.0,
-      "anchorTop": true,
-      "headAttached": false
-    },
-    {
-      "id": "neck_shadow",
-      "role": "neckShadow",
-      "src": "parts/neck_shadow.webp",
-      "zIndex": 3,
-      "bounds": [
-        386,
-        535,
-        122,
-        51
-      ],
-      "pivot": [
-        0.498884,
-        0.625558
-      ],
-      "mesh": [
-        6,
-        6
-      ],
-      "parallax": [
-        0.0,
-        0.0
-      ],
-      "opacity": 1.0,
-      "overBangsAlpha": 0.0,
-      "anchorTop": true,
-      "headAttached": false
-    },
-    {
       "id": "face_base",
       "role": "faceBase",
       "src": "parts/face_base.webp",
       "zIndex": 6,
       "bounds": [
-        143,
+        63,
         28,
-        610,
-        581
+        770,
+        868
       ],
       "pivot": [
         0.5,
-        0.355469
+        0.515625
       ],
       "mesh": [
-        14,
-        14
+        28,
+        32
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -179,12 +123,12 @@
         0.493862
       ],
       "mesh": [
-        6,
-        4
+        10,
+        8
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -207,12 +151,12 @@
         0.41183
       ],
       "mesh": [
-        8,
-        6
+        12,
+        10
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -235,12 +179,12 @@
         0.41183
       ],
       "mesh": [
-        8,
-        6
+        12,
+        10
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -263,75 +207,17 @@
         0.541295
       ],
       "mesh": [
-        8,
-        6
+        12,
+        10
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
       "anchorTop": true,
       "headAttached": true
-    },
-    {
-      "id": "hair_side_l",
-      "role": "hairSideL",
-      "src": "parts/hair_side_l.webp",
-      "zIndex": 40,
-      "bounds": [
-        79,
-        510,
-        230,
-        272
-      ],
-      "pivot": [
-        0.216518,
-        0.720982
-      ],
-      "mesh": [
-        8,
-        12
-      ],
-      "parallax": [
-        0.22,
-        0.16
-      ],
-      "opacity": 1.0,
-      "overBangsAlpha": 0.0,
-      "anchorTop": true,
-      "headAttached": true,
-      "physicsChain": "hair_side_l"
-    },
-    {
-      "id": "hair_side_r",
-      "role": "hairSideR",
-      "src": "parts/hair_side_r.webp",
-      "zIndex": 41,
-      "bounds": [
-        585,
-        510,
-        232,
-        272
-      ],
-      "pivot": [
-        0.782366,
-        0.720982
-      ],
-      "mesh": [
-        8,
-        12
-      ],
-      "parallax": [
-        0.22,
-        0.16
-      ],
-      "opacity": 1.0,
-      "overBangsAlpha": 0.0,
-      "anchorTop": true,
-      "headAttached": true,
-      "physicsChain": "hair_side_r"
     }
   ]
 }

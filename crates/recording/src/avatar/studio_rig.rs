@@ -35,15 +35,11 @@ builtin_rig!(
     builtin_studio_live,
     "studio_live",
     [
-        "torso.webp",
-        "neck_shadow.webp",
         "face_base.webp",
         "blush.webp",
         "eye_l_closed.webp",
         "eye_r_closed.webp",
         "mouth_lip_open.webp",
-        "hair_side_l.webp",
-        "hair_side_r.webp",
     ]
 );
 
@@ -51,15 +47,11 @@ builtin_rig!(
     builtin_cyber_neko,
     "cyber_neko",
     [
-        "torso.webp",
-        "neck_shadow.webp",
         "face_base.webp",
         "blush.webp",
         "eye_l_closed.webp",
         "eye_r_closed.webp",
         "mouth_lip_open.webp",
-        "hair_side_l.webp",
-        "hair_side_r.webp",
     ]
 );
 
@@ -67,15 +59,11 @@ builtin_rig!(
     builtin_sakura_live,
     "sakura_live",
     [
-        "torso.webp",
-        "neck_shadow.webp",
         "face_base.webp",
         "blush.webp",
         "eye_l_closed.webp",
         "eye_r_closed.webp",
         "mouth_lip_open.webp",
-        "hair_side_l.webp",
-        "hair_side_r.webp",
     ]
 );
 
@@ -83,8 +71,6 @@ builtin_rig!(
     builtin_kaito_live,
     "kaito_live",
     [
-        "torso.webp",
-        "neck_shadow.webp",
         "face_base.webp",
         "blush.webp",
         "eye_l_closed.webp",
@@ -97,8 +83,6 @@ builtin_rig!(
     builtin_haru_live,
     "haru_live",
     [
-        "torso.webp",
-        "neck_shadow.webp",
         "face_base.webp",
         "blush.webp",
         "eye_l_closed.webp",
@@ -111,15 +95,11 @@ builtin_rig!(
     builtin_ren_live,
     "ren_live",
     [
-        "torso.webp",
-        "neck_shadow.webp",
         "face_base.webp",
         "blush.webp",
         "eye_l_closed.webp",
         "eye_r_closed.webp",
         "mouth_lip_open.webp",
-        "hair_side_l.webp",
-        "hair_side_r.webp",
     ]
 );
 
@@ -222,8 +202,36 @@ mod tests {
             ("haru", AvatarKind::HaruLive),
             ("ren", AvatarKind::RenLive),
         ];
-        let poses: [(&str, Pose, bool); 4] = [
+        let poses: [(&str, Pose, bool); 6] = [
             ("neutral", Pose::default(), false),
+            (
+                "yaw_tilt",
+                Pose {
+                    yaw: 0.85,
+                    roll: 0.35,
+                    smile: 0.5,
+                    ..Pose::default()
+                },
+                false,
+            ),
+            (
+                "nod_down",
+                Pose {
+                    pitch: 0.90,
+                    smile: 0.4,
+                    ..Pose::default()
+                },
+                false,
+            ),
+            (
+                "look_up",
+                Pose {
+                    pitch: -0.75,
+                    yaw: -0.45,
+                    ..Pose::default()
+                },
+                false,
+            ),
             (
                 "turn_wink",
                 Pose {
@@ -245,16 +253,6 @@ mod tests {
                     ..Pose::default()
                 },
                 false,
-            ),
-            (
-                "split",
-                Pose {
-                    yaw: -0.35,
-                    mouth: 0.55,
-                    smile: 0.5,
-                    ..Pose::default()
-                },
-                true,
             ),
         ];
 

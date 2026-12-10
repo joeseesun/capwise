@@ -79,6 +79,26 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::camera::avatar::kaito_live(), "Kaito (2.5D)"),
         (tr::camera::avatar::haru_live(), "Haru (2.5D)"),
         (tr::camera::avatar::ren_live(), "Ren (2.5D)"),
+        (tr::camera::avatar::copy_prompt(), "Copy AI Avatar Prompt"),
+        (
+            tr::camera::avatar::import_image(),
+            "Import AI Avatar Image…",
+        ),
+        (tr::camera::avatar::open_folder(), "Open Avatars Folder"),
+        (
+            tr::camera::avatar::prompt_copied(),
+            "AI avatar prompt copied",
+        ),
+        (tr::camera::avatar::importing(), "Building 2.5D avatar…"),
+        (tr::camera::avatar::imported(), "Installed avatar:"),
+        (
+            tr::camera::avatar::import_failed(),
+            "Could not import avatar",
+        ),
+        (
+            tr::camera::avatar::import_dialog_prompt(),
+            "Choose an AI avatar image (2x1 sheet or portrait) or pack folder",
+        ),
         (tr::main::device::fallback_camera(), "Camera"),
         (tr::main::mode::name::instant(), "Instant"),
         (tr::main::mode::name::studio(), "Studio"),

@@ -1,6 +1,6 @@
 use super::{
     Pose,
-    bezier::{BezierSurface, BodyFk, MeshVertex},
+    bezier::{BezierSurface, BodyFk, MeshVertex, PortraitDeformer},
     physics::PhysicsWorld,
     rig::{LoadedRig, PartRole, RigPartSpec},
 };
@@ -343,65 +343,101 @@ impl WgpuRigRenderer {
         ];
 
         let body_sway = self.physics.sample("body").0;
-        let fk = BodyFk::evaluate(pose, rig.pivots.neck, rig.pivots.head, elapsed, body_sway);
+        let is_layered = rig.parts.iter().any(|part| {
+            matches!(
+                part.spec.role,
+                PartRole::MouthCavity | PartRole::EyeIrisL | PartRole::EyeIrisR
+            )
+        });
 
         let mut batch = DrawBatch::default();
-        let mut over_bangs: Vec<(usize, BezierSurface, f32)> = Vec::new();
-
-        for (part_index, part) in rig.parts.iter().enumerate() {
-            let (surface, opacity) = deform_part(&part.spec, rig, &fk, pose, &self.physics);
-            if opacity <= 0.004 {
-                continue;
-            }
-            if part.spec.role == PartRole::HairBangs {
-                let mut shadow_surface = surface.clone();
-                shadow_surface.translate(pose.yaw * 0.004, 0.011 + pose.pitch * 0.004);
-                batch.push(DrawItem {
+        if !is_layered {
+            let deformer = PortraitDeformer::new(
+                rig.pivots,
+                pose,
+                elapsed,
+                body_sway,
+                self.physics.sample("hair_side_l"),
+                self.physics.sample("hair_side_r"),
+            );
+            for (part_index, part) in rig.parts.iter().enumerate() {
+                let Some((verts, indices, opacity)) =
+                    deform_portrait_part(&part.spec, rig, &deformer, pose)
+                else {
+                    continue;
+                };
+                if opacity <= 0.004 {
+                    continue;
+                }
+                batch.push_mesh(MeshDrawItem {
                     part_index,
-                    surface: &shadow_surface,
-                    mesh: part.spec.mesh,
-                    opacity: 0.22,
-                    mode: 2,
+                    verts,
+                    indices,
+                    opacity,
+                    mode: 0,
                     stencil_write: None,
-                    stencil_clip: None,
+                    stencil_clip: part.stencil_clip_ref,
                 });
             }
-            if let Some(mask_ref) = part.stencil_write_ref {
+        } else {
+            let fk = BodyFk::evaluate(pose, rig.pivots.neck, rig.pivots.head, elapsed, body_sway);
+            let mut over_bangs: Vec<(usize, BezierSurface, f32)> = Vec::new();
+
+            for (part_index, part) in rig.parts.iter().enumerate() {
+                let (surface, opacity) = deform_part(&part.spec, rig, &fk, pose, &self.physics);
+                if opacity <= 0.004 {
+                    continue;
+                }
+                if part.spec.role == PartRole::HairBangs {
+                    let mut shadow_surface = surface.clone();
+                    shadow_surface.translate(pose.yaw * 0.004, 0.011 + pose.pitch * 0.004);
+                    batch.push(DrawItem {
+                        part_index,
+                        surface: &shadow_surface,
+                        mesh: part.spec.mesh,
+                        opacity: 0.22,
+                        mode: 2,
+                        stencil_write: None,
+                        stencil_clip: None,
+                    });
+                }
+                if let Some(mask_ref) = part.stencil_write_ref {
+                    batch.push(DrawItem {
+                        part_index,
+                        surface: &surface,
+                        mesh: part.spec.mesh,
+                        opacity,
+                        mode: 1,
+                        stencil_write: Some(mask_ref),
+                        stencil_clip: None,
+                    });
+                }
                 batch.push(DrawItem {
                     part_index,
                     surface: &surface,
                     mesh: part.spec.mesh,
                     opacity,
-                    mode: 1,
-                    stencil_write: Some(mask_ref),
+                    mode: 0,
+                    stencil_write: None,
+                    stencil_clip: part.stencil_clip_ref,
+                });
+                if part.spec.over_bangs_alpha > 0.01 {
+                    over_bangs.push((part_index, surface, opacity * part.spec.over_bangs_alpha));
+                }
+            }
+
+            for (part_index, surface, alpha) in over_bangs {
+                let mesh = rig.parts[part_index].spec.mesh;
+                batch.push(DrawItem {
+                    part_index,
+                    surface: &surface,
+                    mesh,
+                    opacity: alpha,
+                    mode: 0,
+                    stencil_write: None,
                     stencil_clip: None,
                 });
             }
-            batch.push(DrawItem {
-                part_index,
-                surface: &surface,
-                mesh: part.spec.mesh,
-                opacity,
-                mode: 0,
-                stencil_write: None,
-                stencil_clip: part.stencil_clip_ref,
-            });
-            if part.spec.over_bangs_alpha > 0.01 {
-                over_bangs.push((part_index, surface, opacity * part.spec.over_bangs_alpha));
-            }
-        }
-
-        for (part_index, surface, alpha) in over_bangs {
-            let mesh = rig.parts[part_index].spec.mesh;
-            batch.push(DrawItem {
-                part_index,
-                surface: &surface,
-                mesh,
-                opacity: alpha,
-                mode: 0,
-                stencil_write: None,
-                stencil_clip: None,
-            });
         }
 
         let all_vertices = batch.vertices;
@@ -646,18 +682,40 @@ struct DrawItem<'a> {
     stencil_clip: Option<u32>,
 }
 
+struct MeshDrawItem {
+    part_index: usize,
+    verts: Vec<MeshVertex>,
+    indices: Vec<u16>,
+    opacity: f32,
+    mode: u32,
+    stencil_write: Option<u32>,
+    stencil_clip: Option<u32>,
+}
+
 impl DrawBatch {
     fn push(&mut self, item: DrawItem<'_>) {
         let (verts, indices) = item.surface.tessellate(item.mesh[0], item.mesh[1]);
+        self.push_mesh(MeshDrawItem {
+            part_index: item.part_index,
+            verts,
+            indices,
+            opacity: item.opacity,
+            mode: item.mode,
+            stencil_write: item.stencil_write,
+            stencil_clip: item.stencil_clip,
+        });
+    }
+
+    fn push_mesh(&mut self, item: MeshDrawItem) {
         let vertex_offset = (self.vertices.len() * std::mem::size_of::<GpuVertex>()) as u64;
         let index_offset = (self.indices.len() * std::mem::size_of::<u16>()) as u64;
         self.vertices.extend(
-            verts
+            item.verts
                 .into_iter()
                 .map(|MeshVertex { position, uv }| GpuVertex { position, uv }),
         );
-        let index_count = indices.len() as u32;
-        self.indices.extend(indices);
+        let index_count = item.indices.len() as u32;
+        self.indices.extend(item.indices);
         self.commands.push(DrawCommand {
             part_index: item.part_index,
             vertex_offset,
@@ -668,6 +726,93 @@ impl DrawBatch {
             stencil_write: item.stencil_write,
             stencil_clip: item.stencil_clip,
         });
+    }
+}
+
+fn deform_portrait_part(
+    spec: &RigPartSpec,
+    rig: &UploadedRig,
+    deformer: &PortraitDeformer,
+    pose: Pose,
+) -> Option<(Vec<MeshVertex>, Vec<u16>, f32)> {
+    let rect = [
+        spec.bounds[0] as f32 / rig.canvas_width,
+        spec.bounds[1] as f32 / rig.canvas_height,
+        (spec.bounds[0] + spec.bounds[2]) as f32 / rig.canvas_width,
+        (spec.bounds[1] + spec.bounds[3]) as f32 / rig.canvas_height,
+    ];
+    let mut opacity = spec.opacity.clamp(0., 1.);
+    let left_eye = pose.left_eye.clamp(0., 1.);
+    let right_eye = pose.right_eye.clamp(0., 1.);
+    let mouth_open = pose.mouth.clamp(0., 1.);
+    let smile = pose.smile.clamp(0., 1.);
+    let funnel = pose.mouth_funnel.clamp(0., 1.);
+
+    let (cols, rows) = match spec.role {
+        PartRole::FaceBase | PartRole::Torso => (spec.mesh[0].max(26), spec.mesh[1].max(30)),
+        PartRole::EyeClosedL | PartRole::EyeClosedR | PartRole::MouthLipOpen => {
+            (spec.mesh[0].max(12), spec.mesh[1].max(10))
+        }
+        _ => (spec.mesh[0].max(10), spec.mesh[1].max(10)),
+    };
+
+    match spec.role {
+        PartRole::NeckShadow => {
+            opacity *= 0.80 + pose.pitch.max(0.) * 0.20;
+            let (verts, indices) = deformer.tessellate_rect(rect, cols, rows, |p| p);
+            Some((verts, indices, opacity))
+        }
+        PartRole::Blush => {
+            opacity *= 0.45 + smile * 0.55;
+            let (verts, indices) = deformer.tessellate_rect(rect, cols, rows, |p| p);
+            Some((verts, indices, opacity))
+        }
+        PartRole::EyeClosedL => {
+            opacity *= ((0.44 - left_eye) / 0.30).clamp(0., 1.);
+            if opacity <= 0.004 {
+                return None;
+            }
+            let center = rig.pivots.eye_l;
+            let sy = 0.94 + (1. - left_eye) * 0.08;
+            let (verts, indices) = deformer.tessellate_rect(rect, cols, rows, |p| {
+                [p[0], center[1] + (p[1] - center[1]) * sy]
+            });
+            Some((verts, indices, opacity))
+        }
+        PartRole::EyeClosedR => {
+            opacity *= ((0.44 - right_eye) / 0.30).clamp(0., 1.);
+            if opacity <= 0.004 {
+                return None;
+            }
+            let center = rig.pivots.eye_r;
+            let sy = 0.94 + (1. - right_eye) * 0.08;
+            let (verts, indices) = deformer.tessellate_rect(rect, cols, rows, |p| {
+                [p[0], center[1] + (p[1] - center[1]) * sy]
+            });
+            Some((verts, indices, opacity))
+        }
+        PartRole::MouthLipOpen => {
+            opacity *= ((mouth_open - 0.05) / 0.22).clamp(0., 1.);
+            if opacity <= 0.004 {
+                return None;
+            }
+            let center = rig.pivots.mouth;
+            let sx =
+                (1. + pose.mouth_width * 0.14 + smile * 0.08 - funnel * 0.18).clamp(0.78, 1.24);
+            let sy = (0.76 + mouth_open * 0.34).clamp(0.74, 1.18);
+            let (verts, indices) = deformer.tessellate_rect(rect, cols, rows, |p| {
+                [
+                    center[0] + (p[0] - center[0]) * sx,
+                    center[1] + (p[1] - center[1]) * sy,
+                ]
+            });
+            Some((verts, indices, opacity))
+        }
+        PartRole::HairSideL | PartRole::HairSideR => None,
+        _ => {
+            let (verts, indices) = deformer.tessellate_rect(rect, cols, rows, |p| p);
+            Some((verts, indices, opacity))
+        }
     }
 }
 

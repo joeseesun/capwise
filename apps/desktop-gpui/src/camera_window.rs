@@ -1738,6 +1738,15 @@ const CAMERA_LAYOUT_CHOICES: [(StudioLayout, Option<CameraShape>); 5] = [
     (StudioLayout::CameraLeft, None),
 ];
 
+#[derive(Clone)]
+enum AvatarMenuEntry {
+    BuiltIn(cap_recording::avatar::AvatarKind),
+    Custom(cap_recording::avatar::RigPackSummary),
+    CopyPrompt,
+    ImportAvatar,
+    OpenAvatarsFolder,
+}
+
 pub struct CameraWindow {
     theme: Theme,
     state: CameraWindowState,
@@ -1753,6 +1762,8 @@ pub struct CameraWindow {
     avatar_menu: Option<ui::MenuState>,
     avatar: cap_recording::avatar::AvatarKind,
     avatar_pack: Option<std::path::PathBuf>,
+    avatar_notice: Option<String>,
+    avatar_notice_gen: Arc<AtomicU64>,
     layout_focus: gpui::FocusHandle,
     resizing: Option<ResizeDrag>,
     hovered_handle: Option<ResizeCorner>,
@@ -2033,6 +2044,8 @@ impl CameraWindow {
             avatar_menu: None,
             avatar: store::load().camera_avatar,
             avatar_pack: store::load().camera_avatar_pack,
+            avatar_notice: None,
+            avatar_notice_gen: Arc::new(AtomicU64::new(0)),
             layout_focus: cx.focus_handle(),
             resizing: None,
             hovered_handle: None,
@@ -2860,18 +2873,13 @@ impl CameraWindow {
             )
     }
 
-    fn avatar_choices(
-        &self,
-    ) -> Vec<(
-        cap_recording::avatar::AvatarKind,
-        Option<cap_recording::avatar::RigPackSummary>,
-    )> {
+    fn avatar_choices(&self) -> Vec<AvatarMenuEntry> {
         use cap_recording::avatar::AvatarKind;
         let legacy = match self.avatar {
             AvatarKind::Bear | AvatarKind::Fox => self.avatar,
             _ => AvatarKind::Cat,
         };
-        let mut choices: Vec<_> = [
+        let mut choices: Vec<AvatarMenuEntry> = [
             AvatarKind::Camera,
             AvatarKind::SilverPresenter,
             AvatarKind::StudioLive,
@@ -2885,26 +2893,35 @@ impl CameraWindow {
             legacy,
         ]
         .into_iter()
-        .map(|kind| (kind, None))
+        .map(AvatarMenuEntry::BuiltIn)
         .collect();
         for pack in cap_recording::avatar::discover_custom_packs(&store::avatars_dir()) {
-            choices.push((AvatarKind::CustomRig, Some(pack)));
+            choices.push(AvatarMenuEntry::Custom(pack));
         }
+        choices.push(AvatarMenuEntry::CopyPrompt);
+        choices.push(AvatarMenuEntry::ImportAvatar);
+        choices.push(AvatarMenuEntry::OpenAvatarsFolder);
         choices
     }
 
     fn avatar_items(&self) -> Vec<ui::MenuItem> {
         use cap_recording::avatar::AvatarKind;
+        let is_zh = crate::i18n::current().code().starts_with("zh");
         self.avatar_choices()
             .into_iter()
-            .map(|(kind, pack)| {
-                let (label, active) = match (kind, pack) {
-                    (AvatarKind::CustomRig, Some(pack)) => {
+            .map(|entry| {
+                let (label, active) = match entry {
+                    AvatarMenuEntry::Custom(pack) => {
                         let active = self.avatar == AvatarKind::CustomRig
                             && self.avatar_pack.as_deref() == Some(pack.dir.as_path());
-                        (pack.name, active)
+                        let label = if is_zh {
+                            pack.name_zh.unwrap_or(pack.name)
+                        } else {
+                            pack.name
+                        };
+                        (label, active)
                     }
-                    (kind, _) => {
+                    AvatarMenuEntry::BuiltIn(kind) => {
                         let label = match kind {
                             AvatarKind::Camera => tr::camera::avatar::camera(),
                             AvatarKind::StudioLive | AvatarKind::CustomRig => {
@@ -2924,10 +2941,154 @@ impl CameraWindow {
                         };
                         (label.to_string(), self.avatar == kind)
                     }
+                    AvatarMenuEntry::CopyPrompt => {
+                        (tr::camera::avatar::copy_prompt().to_string(), false)
+                    }
+                    AvatarMenuEntry::ImportAvatar => {
+                        (tr::camera::avatar::import_image().to_string(), false)
+                    }
+                    AvatarMenuEntry::OpenAvatarsFolder => {
+                        (tr::camera::avatar::open_folder().to_string(), false)
+                    }
                 };
                 ui::MenuItem::new(label, active)
             })
             .collect()
+    }
+
+    fn show_avatar_notice(
+        &mut self,
+        message: impl Into<String>,
+        auto_clear_secs: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.avatar_notice = Some(message.into());
+        let gen_id = self.avatar_notice_gen.fetch_add(1, Ordering::Relaxed) + 1;
+        cx.notify();
+        if let Some(secs) = auto_clear_secs {
+            let notice_gen = self.avatar_notice_gen.clone();
+            let timer = cx.background_executor().timer(Duration::from_secs(secs));
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                let _ = this.update(cx, |this, cx| {
+                    if notice_gen.load(Ordering::Relaxed) == gen_id {
+                        this.avatar_notice = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    fn apply_avatar_selection(
+        &mut self,
+        kind: cap_recording::avatar::AvatarKind,
+        pack_dir: Option<std::path::PathBuf>,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        self.avatar = kind;
+        self.avatar_pack = pack_dir.clone();
+        if let Some(window) = window.as_deref_mut()
+            && kind.uses_illustration()
+            && self.state.shape != CameraShape::Round
+        {
+            self.mutate_state(window, cx, |state| state.shape = CameraShape::Round);
+        }
+        clear_parked_camera_preview(cx);
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            Feeds::global(cx).update(cx, |feeds, cx| {
+                feeds.set_avatar_pack(kind, pack_dir, cx);
+            });
+            #[cfg(target_os = "macos")]
+            {
+                self.convert_rebuilds += 1;
+                self.blur = None;
+            }
+            self.preview.update(cx, |preview, cx| {
+                #[cfg(target_os = "macos")]
+                {
+                    preview.latest_frame = None;
+                    if let Some(image) = preview.painted_cutout_frame.take()
+                        && let Some(window) = window.as_deref_mut()
+                    {
+                        let _ = window.drop_image(image);
+                    }
+                    if let Some(image) = preview.cutout_frame.take()
+                        && let Some(window) = window.as_deref_mut()
+                    {
+                        let _ = window.drop_image(image);
+                    }
+                }
+                #[cfg(windows)]
+                if let Some(image) = preview.latest_frame.take()
+                    && let Some(window) = window.as_deref_mut()
+                {
+                    let _ = window.drop_image(image);
+                }
+                if let Some(image) = preview.retained.take()
+                    && let Some(window) = window.as_deref_mut()
+                {
+                    let _ = window.drop_image(image);
+                }
+                preview.frame_dims = None;
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    fn import_ai_avatar(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some(tr::camera::avatar::import_dialog_prompt().into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let selected = paths
+                .await
+                .ok()
+                .and_then(|res| res.ok())
+                .flatten()
+                .and_then(|list| list.into_iter().next());
+            let Some(source_path) = selected else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.show_avatar_notice(tr::camera::avatar::importing(), None, cx);
+            });
+            let avatars_dir = store::avatars_dir();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    cap_recording::avatar::import_avatar_from_path(&source_path, &avatars_dir)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(pack) => {
+                    let msg = format!("{} {}", tr::camera::avatar::imported(), pack.name);
+                    this.apply_avatar_selection(
+                        cap_recording::avatar::AvatarKind::CustomRig,
+                        Some(pack.dir),
+                        None,
+                        cx,
+                    );
+                    this.show_avatar_notice(msg, Some(3), cx);
+                }
+                Err(error) => {
+                    tracing::warn!("AI avatar import failed: {error:#}");
+                    this.show_avatar_notice(
+                        format!("{}: {error}", tr::camera::avatar::import_failed()),
+                        Some(4),
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
     }
 
     fn choose_avatar(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -2938,48 +3099,38 @@ impl CameraWindow {
             cx.notify();
             return;
         }
-        if let Some((kind, pack)) = self.avatar_choices().get(index).cloned() {
-            let pack_dir = pack.map(|p| p.dir);
-            self.avatar = kind;
-            self.avatar_pack = pack_dir.clone();
-            if kind.uses_illustration() && self.state.shape != CameraShape::Round {
-                self.mutate_state(window, cx, |state| state.shape = CameraShape::Round);
+        let Some(entry) = self.avatar_choices().get(index).cloned() else {
+            cx.notify();
+            return;
+        };
+        match entry {
+            AvatarMenuEntry::BuiltIn(kind) => {
+                self.apply_avatar_selection(kind, None, Some(window), cx);
             }
-            clear_parked_camera_preview(cx);
-            #[cfg(any(target_os = "macos", windows))]
-            {
-                Feeds::global(cx).update(cx, |feeds, cx| {
-                    feeds.set_avatar_pack(kind, pack_dir, cx);
-                });
-                #[cfg(target_os = "macos")]
-                {
-                    self.convert_rebuilds += 1;
-                    self.blur = None;
-                }
-                self.preview.update(cx, |preview, cx| {
-                    #[cfg(target_os = "macos")]
-                    {
-                        preview.latest_frame = None;
-                        if let Some(image) = preview.painted_cutout_frame.take() {
-                            let _ = window.drop_image(image);
-                        }
-                        if let Some(image) = preview.cutout_frame.take() {
-                            let _ = window.drop_image(image);
-                        }
-                    }
-                    #[cfg(windows)]
-                    if let Some(image) = preview.latest_frame.take() {
-                        let _ = window.drop_image(image);
-                    }
-                    if let Some(image) = preview.retained.take() {
-                        let _ = window.drop_image(image);
-                    }
-                    preview.frame_dims = None;
-                    cx.notify();
-                });
+            AvatarMenuEntry::Custom(pack) => {
+                self.apply_avatar_selection(
+                    cap_recording::avatar::AvatarKind::CustomRig,
+                    Some(pack.dir),
+                    Some(window),
+                    cx,
+                );
+            }
+            AvatarMenuEntry::CopyPrompt => {
+                let is_zh = crate::i18n::current().code().starts_with("zh");
+                let prompt = cap_recording::avatar::ai_avatar_prompt(is_zh);
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(prompt.to_string()));
+                self.show_avatar_notice(tr::camera::avatar::prompt_copied(), Some(3), cx);
+            }
+            AvatarMenuEntry::ImportAvatar => {
+                self.import_ai_avatar(cx);
+            }
+            AvatarMenuEntry::OpenAvatarsFolder => {
+                let dir = store::avatars_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                crate::library::reveal_path(&dir, cx);
+                cx.notify();
             }
         }
-        cx.notify();
     }
 
     fn render_avatar_menu(&self, cx: &mut Context<Self>) -> Option<ui::Menu> {
@@ -3642,6 +3793,31 @@ impl Render for CameraWindow {
             )
             .when(self.undocked_bounds.is_none(), |root| {
                 root.child(self.render_resize_handles(cx))
+            })
+            .when_some(self.avatar_notice.clone(), |root, notice| {
+                root.child(
+                    div()
+                        .absolute()
+                        .top(px(CAMERA_TOOLBAR_HEIGHT + 8.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w(px(260.))
+                                .px(px(12.))
+                                .py(px(5.))
+                                .rounded(px(999.))
+                                .bg(gpui::hsla(0., 0., 0.08, 0.86))
+                                .border_1()
+                                .border_color(gpui::hsla(0., 0., 1., 0.16))
+                                .text_size(px(11.))
+                                .text_color(gpui::hsla(0., 0., 0.98, 1.))
+                                .truncate()
+                                .child(notice),
+                        ),
+                )
             })
             .children(self.render_layout_menu(cx))
             .children(self.render_avatar_menu(cx))

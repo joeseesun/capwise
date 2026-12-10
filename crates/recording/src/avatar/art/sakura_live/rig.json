@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "sakura-live",
   "name": "Sakura (2.5D)",
-  "nameZh": "绯樱 2.5D",
+  "nameZh": "樱奈 2.5D",
   "canvas": {
     "width": 896,
     "height": 896
@@ -44,8 +44,8 @@
     ]
   },
   "backdrop": [
-    247,
-    241,
+    248,
+    240,
     236,
     255
   ],
@@ -80,83 +80,27 @@
   ],
   "parts": [
     {
-      "id": "torso",
-      "role": "torso",
-      "src": "parts/torso.webp",
-      "zIndex": 2,
-      "bounds": [
-        127,
-        396,
-        642,
-        500
-      ],
-      "pivot": [
-        0.5,
-        0.720982
-      ],
-      "mesh": [
-        10,
-        12
-      ],
-      "parallax": [
-        0.0,
-        0.0
-      ],
-      "opacity": 1.0,
-      "overBangsAlpha": 0.0,
-      "anchorTop": true,
-      "headAttached": false
-    },
-    {
-      "id": "neck_shadow",
-      "role": "neckShadow",
-      "src": "parts/neck_shadow.webp",
-      "zIndex": 3,
-      "bounds": [
-        398,
-        460,
-        101,
-        51
-      ],
-      "pivot": [
-        0.500558,
-        0.541853
-      ],
-      "mesh": [
-        6,
-        6
-      ],
-      "parallax": [
-        0.0,
-        0.0
-      ],
-      "opacity": 1.0,
-      "overBangsAlpha": 0.0,
-      "anchorTop": true,
-      "headAttached": false
-    },
-    {
       "id": "face_base",
       "role": "faceBase",
       "src": "parts/face_base.webp",
       "zIndex": 6,
       "bounds": [
-        221,
+        127,
         57,
-        451,
-        451
+        642,
+        839
       ],
       "pivot": [
-        0.498326,
-        0.31529
+        0.5,
+        0.531808
       ],
       "mesh": [
-        14,
-        14
+        28,
+        32
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -179,12 +123,12 @@
         0.417969
       ],
       "mesh": [
-        6,
-        4
+        10,
+        8
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -207,12 +151,12 @@
         0.348772
       ],
       "mesh": [
-        8,
-        6
+        12,
+        10
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -235,12 +179,12 @@
         0.348772
       ],
       "mesh": [
-        8,
-        6
+        12,
+        10
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -263,75 +207,17 @@
         0.458705
       ],
       "mesh": [
-        8,
-        6
+        12,
+        10
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
       "anchorTop": true,
       "headAttached": true
-    },
-    {
-      "id": "hair_side_l",
-      "role": "hairSideL",
-      "src": "parts/hair_side_l.webp",
-      "zIndex": 40,
-      "bounds": [
-        155,
-        435,
-        184,
-        345
-      ],
-      "pivot": [
-        0.27567,
-        0.678013
-      ],
-      "mesh": [
-        8,
-        12
-      ],
-      "parallax": [
-        0.22,
-        0.16
-      ],
-      "opacity": 1.0,
-      "overBangsAlpha": 0.0,
-      "anchorTop": true,
-      "headAttached": true,
-      "physicsChain": "hair_side_l"
-    },
-    {
-      "id": "hair_side_r",
-      "role": "hairSideR",
-      "src": "parts/hair_side_r.webp",
-      "zIndex": 41,
-      "bounds": [
-        558,
-        435,
-        183,
-        345
-      ],
-      "pivot": [
-        0.724888,
-        0.678013
-      ],
-      "mesh": [
-        8,
-        12
-      ],
-      "parallax": [
-        0.22,
-        0.16
-      ],
-      "opacity": 1.0,
-      "overBangsAlpha": 0.0,
-      "anchorTop": true,
-      "headAttached": true,
-      "physicsChain": "hair_side_r"
     }
   ]
 }

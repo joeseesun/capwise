@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "haru-live",
   "name": "Haru (2.5D)",
-  "nameZh": "晴川 2.5D",
+  "nameZh": "暖阳晴 2.5D",
   "canvas": {
     "width": 896,
     "height": 896
@@ -80,83 +80,27 @@
   ],
   "parts": [
     {
-      "id": "torso",
-      "role": "torso",
-      "src": "parts/torso.webp",
-      "zIndex": 2,
-      "bounds": [
-        39,
-        452,
-        818,
-        444
-      ],
-      "pivot": [
-        0.5,
-        0.752232
-      ],
-      "mesh": [
-        10,
-        12
-      ],
-      "parallax": [
-        0.0,
-        0.0
-      ],
-      "opacity": 1.0,
-      "overBangsAlpha": 0.0,
-      "anchorTop": true,
-      "headAttached": false
-    },
-    {
-      "id": "neck_shadow",
-      "role": "neckShadow",
-      "src": "parts/neck_shadow.webp",
-      "zIndex": 3,
-      "bounds": [
-        399,
-        514,
-        97,
-        51
-      ],
-      "pivot": [
-        0.499442,
-        0.602121
-      ],
-      "mesh": [
-        6,
-        6
-      ],
-      "parallax": [
-        0.0,
-        0.0
-      ],
-      "opacity": 1.0,
-      "overBangsAlpha": 0.0,
-      "anchorTop": true,
-      "headAttached": false
-    },
-    {
       "id": "face_base",
       "role": "faceBase",
       "src": "parts/face_base.webp",
       "zIndex": 6,
       "bounds": [
-        215,
+        39,
         55,
-        464,
-        491
+        818,
+        841
       ],
       "pivot": [
-        0.498884,
-        0.335379
+        0.5,
+        0.530692
       ],
       "mesh": [
-        14,
-        14
+        28,
+        32
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -179,12 +123,12 @@
         0.468192
       ],
       "mesh": [
-        6,
-        4
+        10,
+        8
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -207,12 +151,12 @@
         0.384487
       ],
       "mesh": [
-        8,
-        6
+        12,
+        10
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -235,12 +179,12 @@
         0.384487
       ],
       "mesh": [
-        8,
-        6
+        12,
+        10
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -263,12 +207,12 @@
         0.517857
       ],
       "mesh": [
-        8,
-        6
+        12,
+        10
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,

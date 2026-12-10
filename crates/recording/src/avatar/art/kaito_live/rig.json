@@ -10,11 +10,11 @@
   "pivots": {
     "neck": [
       0.49888,
-      0.60045
+      0.59375
     ],
     "head": [
       0.49888,
-      0.4342
+      0.43098
     ],
     "eyeL": [
       0.43304,
@@ -26,7 +26,7 @@
     ],
     "mouth": [
       0.5,
-      0.48214
+      0.47545
     ]
   },
   "framing": {
@@ -80,83 +80,27 @@
   ],
   "parts": [
     {
-      "id": "torso",
-      "role": "torso",
-      "src": "parts/torso.webp",
-      "zIndex": 2,
-      "bounds": [
-        33,
-        424,
-        830,
-        472
-      ],
-      "pivot": [
-        0.5,
-        0.736607
-      ],
-      "mesh": [
-        10,
-        12
-      ],
-      "parallax": [
-        0.0,
-        0.0
-      ],
-      "opacity": 1.0,
-      "overBangsAlpha": 0.0,
-      "anchorTop": true,
-      "headAttached": false
-    },
-    {
-      "id": "neck_shadow",
-      "role": "neckShadow",
-      "src": "parts/neck_shadow.webp",
-      "zIndex": 3,
-      "bounds": [
-        403,
-        485,
-        89,
-        51
-      ],
-      "pivot": [
-        0.499442,
-        0.569754
-      ],
-      "mesh": [
-        6,
-        6
-      ],
-      "parallax": [
-        0.0,
-        0.0
-      ],
-      "opacity": 1.0,
-      "overBangsAlpha": 0.0,
-      "anchorTop": true,
-      "headAttached": false
-    },
-    {
       "id": "face_base",
       "role": "faceBase",
       "src": "parts/face_base.webp",
       "zIndex": 6,
       "bounds": [
-        237,
+        33,
         45,
-        417,
-        472
+        830,
+        851
       ],
       "pivot": [
-        0.49721,
-        0.313616
+        0.5,
+        0.525112
       ],
       "mesh": [
-        14,
-        14
+        28,
+        32
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -170,21 +114,21 @@
       "zIndex": 8,
       "bounds": [
         337,
-        365,
+        362,
         221,
         43
       ],
       "pivot": [
         0.499442,
-        0.431362
+        0.428013
       ],
       "mesh": [
-        6,
-        4
+        10,
+        8
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -207,12 +151,12 @@
         0.347098
       ],
       "mesh": [
-        8,
-        6
+        12,
+        10
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -235,12 +179,12 @@
         0.347098
       ],
       "mesh": [
-        8,
-        6
+        12,
+        10
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,
@@ -253,22 +197,22 @@
       "src": "parts/mouth_lip_open.webp",
       "zIndex": 32,
       "bounds": [
-        399,
-        396,
-        99,
+        388,
+        390,
+        121,
         78
       ],
       "pivot": [
         0.500558,
-        0.485491
+        0.478795
       ],
       "mesh": [
-        8,
-        6
+        12,
+        10
       ],
       "parallax": [
-        0.18,
-        0.14
+        0.0,
+        0.0
       ],
       "opacity": 1.0,
       "overBangsAlpha": 0.0,

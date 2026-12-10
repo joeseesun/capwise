@@ -1,4 +1,4 @@
-use super::Pose;
+use super::{Pose, rig::RigPivots};
 
 pub(crate) type Vec2 = [f32; 2];
 
@@ -6,6 +6,205 @@ pub(crate) type Vec2 = [f32; 2];
 pub(crate) struct MeshVertex {
     pub position: [f32; 2],
     pub uv: [f32; 2],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PortraitDeformer {
+    yaw: f32,
+    pitch: f32,
+    body_roll: f32,
+    extra_head_roll: f32,
+    body_shift: Vec2,
+    breath: f32,
+    face_center: Vec2,
+    face_radius: Vec2,
+    jaw_half_w: f32,
+    eye_y: f32,
+    chin_y: f32,
+    collar_y: f32,
+    neck_hinge: Vec2,
+    chest_pivot: Vec2,
+    hair_l_sway: Vec2,
+    hair_r_sway: Vec2,
+}
+
+impl PortraitDeformer {
+    pub fn new(
+        pivots: RigPivots,
+        pose: Pose,
+        elapsed: f32,
+        body_sway: Vec2,
+        hair_l: (Vec2, Vec2),
+        hair_r: (Vec2, Vec2),
+    ) -> Self {
+        let yaw = sanitize(pose.yaw, -1., 1.);
+        let pitch = sanitize(pose.pitch, -1., 1.);
+        let roll = sanitize(pose.roll, -0.5, 0.5);
+        let voice = sanitize(pose.voice_energy, 0., 1.);
+        let breath = (elapsed * 1.85).sin() * 0.0045 + voice * (elapsed * 6.5).sin().abs() * 0.0025;
+
+        let eye_mid = [
+            (pivots.eye_l[0] + pivots.eye_r[0]) * 0.5,
+            (pivots.eye_l[1] + pivots.eye_r[1]) * 0.5,
+        ];
+        let eye_span = (pivots.eye_r[0] - pivots.eye_l[0]).abs().max(0.08);
+        let face_h = (pivots.mouth[1] - eye_mid[1]).max(0.08);
+        let face_cx = eye_mid[0];
+        let face_cy = eye_mid[1] + face_h * 0.42;
+
+        let chin_y = (pivots.mouth[1] + face_h * 0.62)
+            .min(pivots.neck[1] - 0.008)
+            .clamp(pivots.mouth[1] + 0.03, 0.80);
+        let collar_y = (chin_y + face_h * 0.90).clamp(chin_y + 0.06, 0.90);
+        let neck_hinge = [face_cx, chin_y + (collar_y - chin_y) * 0.34];
+        let chest_pivot = [face_cx, (collar_y + 0.16).min(0.98)];
+
+        let body_roll = roll * 0.08 + yaw * 0.02 + body_sway[0] * 0.05;
+        let head_roll = roll * 0.38 + body_roll * 0.45;
+        let body_shift = [
+            yaw * 0.006 + body_sway[0] * 0.010,
+            breath + body_sway[1] * 0.005,
+        ];
+
+        Self {
+            yaw,
+            pitch,
+            body_roll,
+            extra_head_roll: head_roll - body_roll,
+            body_shift,
+            breath,
+            face_center: [face_cx, face_cy],
+            face_radius: [eye_span * 1.18, face_h * 1.48],
+            jaw_half_w: eye_span * 0.96,
+            eye_y: eye_mid[1],
+            chin_y,
+            collar_y,
+            neck_hinge,
+            chest_pivot,
+            hair_l_sway: [
+                hair_l.0[0] * 0.35 + hair_l.1[0] * 0.65,
+                hair_l.0[1] * 0.35 + hair_l.1[1] * 0.65,
+            ],
+            hair_r_sway: [
+                hair_r.0[0] * 0.35 + hair_r.1[0] * 0.65,
+                hair_r.0[1] * 0.35 + hair_r.1[1] * 0.65,
+            ],
+        }
+    }
+
+    pub fn eval_point(&self, rest: Vec2) -> Vec2 {
+        let mut p = self.apply_3d_face_relief(rest);
+
+        let dx_abs = (rest[0] - self.face_center[0]).abs();
+        let side_w = smoothstep(self.jaw_half_w * 0.88, self.jaw_half_w * 1.38, dx_abs);
+        let tip_w = smoothstep(self.eye_y, self.collar_y + 0.06, rest[1])
+            * smoothstep(0.98, self.collar_y + 0.02, rest[1]);
+        let hair_w = side_w * tip_w;
+        if hair_w > 0.001 {
+            let sway = if rest[0] < self.face_center[0] {
+                self.hair_l_sway
+            } else {
+                self.hair_r_sway
+            };
+            p[0] += sway[0] * 0.36 * hair_w;
+            p[1] += sway[1] * 0.24 * hair_w;
+        }
+
+        let w_head = smoothstep(self.collar_y + 0.02, self.chin_y - 0.02, rest[1]);
+
+        let rel_neck = [p[0] - self.neck_hinge[0], p[1] - self.neck_hinge[1]];
+        let bent = rotate(rel_neck, self.extra_head_roll * w_head);
+        p = [
+            self.neck_hinge[0] + bent[0] + self.yaw * 0.005 * w_head,
+            self.neck_hinge[1] + bent[1] + self.pitch * 0.003 * w_head,
+        ];
+
+        let rel_chest = [p[0] - self.chest_pivot[0], p[1] - self.chest_pivot[1]];
+        let body_rot = rotate(rel_chest, self.body_roll);
+        let breath_scale = 1. + self.breath * 1.2 * (1. - 0.45 * w_head);
+        [
+            self.chest_pivot[0] + body_rot[0] + self.body_shift[0],
+            self.chest_pivot[1] + body_rot[1] * breath_scale + self.body_shift[1],
+        ]
+    }
+
+    fn apply_3d_face_relief(&self, rest: Vec2) -> Vec2 {
+        let head_mask = smoothstep(
+            self.collar_y,
+            self.chin_y - self.face_radius[1] * 0.03,
+            rest[1],
+        );
+        if head_mask <= 0.0005 {
+            return rest;
+        }
+
+        let dx = rest[0] - self.face_center[0];
+        let dy = rest[1] - self.face_center[1];
+        let rx = dx / self.face_radius[0];
+        let ry = dy / self.face_radius[1];
+
+        let center_bulge = (-1.25 * (rx * rx + (ry * 0.92) * (ry * 0.92))).exp();
+        let crown_bulge = 0.26 * smoothstep(-0.25, -1.15, ry) * (-0.55 * rx * rx).exp();
+        let side_recess = -0.28 * smoothstep(0.62, 1.32, rx.abs()) * (-0.75 * ry * ry).exp();
+        let relief_depth = self.face_radius[0] * 0.64;
+        let dz = (center_bulge + crown_bulge + side_recess) * head_mask * relief_depth;
+
+        let (sin_y, cos_y) = (self.yaw * 0.42).sin_cos();
+        let (sin_x, cos_x) = (self.pitch * 0.36).sin_cos();
+
+        let x1 = dx * cos_y + dz * sin_y;
+        let z1 = -dx * sin_y + dz * cos_y;
+        let y2 = dy * cos_x + z1 * sin_x;
+        let z2 = -dy * sin_x + z1 * cos_x;
+
+        let persp = 1. / (1. - (z2 * 0.50).clamp(-0.22, 0.22));
+        let proj = [
+            self.face_center[0] + x1 * persp,
+            self.face_center[1] + y2 * persp,
+        ];
+        [
+            rest[0] + (proj[0] - rest[0]) * head_mask,
+            rest[1] + (proj[1] - rest[1]) * head_mask,
+        ]
+    }
+
+    pub fn tessellate_rect(
+        &self,
+        rect: [f32; 4],
+        cols: u16,
+        rows: u16,
+        local: impl Fn(Vec2) -> Vec2,
+    ) -> (Vec<MeshVertex>, Vec<u16>) {
+        let cols = cols.clamp(1, 40);
+        let rows = rows.clamp(1, 40);
+        let stride = cols + 1;
+        let [x0, y0, x1, y1] = rect;
+        let mut vertices = Vec::with_capacity(usize::from(stride) * usize::from(rows + 1));
+        for r in 0..=rows {
+            let v = f32::from(r) / f32::from(rows);
+            let y = y0 + (y1 - y0) * v;
+            for c in 0..=cols {
+                let u = f32::from(c) / f32::from(cols);
+                let x = x0 + (x1 - x0) * u;
+                let moved = local([x, y]);
+                vertices.push(MeshVertex {
+                    position: self.eval_point(moved),
+                    uv: [u, v],
+                });
+            }
+        }
+        let mut indices = Vec::with_capacity(usize::from(cols) * usize::from(rows) * 6);
+        for r in 0..rows {
+            for c in 0..cols {
+                let tl = r * stride + c;
+                let tr = tl + 1;
+                let bl = (r + 1) * stride + c;
+                let br = bl + 1;
+                indices.extend_from_slice(&[tl, bl, tr, tr, bl, br]);
+            }
+        }
+        (vertices, indices)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -304,6 +503,15 @@ fn rotate([x, y]: Vec2, radians: f32) -> Vec2 {
     [x * cos - y * sin, x * sin + y * cos]
 }
 
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let denom = edge1 - edge0;
+    if denom.abs() < 1e-6 {
+        return if x >= edge1 { 1. } else { 0. };
+    }
+    let t = ((x - edge0) / denom).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 fn sanitize(value: f32, min: f32, max: f32) -> f32 {
     if value.is_finite() {
         value.clamp(min, max)
@@ -315,6 +523,126 @@ fn sanitize(value: f32, min: f32, max: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_pivots() -> RigPivots {
+        RigPivots {
+            neck: [0.5, 0.66],
+            head: [0.5, 0.49],
+            eye_l: [0.41, 0.41],
+            eye_r: [0.59, 0.41],
+            mouth: [0.5, 0.54],
+        }
+    }
+
+    #[test]
+    fn portrait_deformer_nod_pitches_face_without_shrinking_neck() {
+        let pivots = sample_pivots();
+        let rest = PortraitDeformer::new(
+            pivots,
+            Pose::default(),
+            0.,
+            [0., 0.],
+            ([0., 0.], [0., 0.]),
+            ([0., 0.], [0., 0.]),
+        );
+        let nod = PortraitDeformer::new(
+            pivots,
+            Pose {
+                pitch: 0.9,
+                ..Pose::default()
+            },
+            0.,
+            [0., 0.],
+            ([0., 0.], [0., 0.]),
+            ([0., 0.], [0., 0.]),
+        );
+        let nose_rest = rest.eval_point([0.5, 0.47]);
+        let nose_nod = nod.eval_point([0.5, 0.47]);
+        let ear_rest = rest.eval_point([0.27, 0.46]);
+        let ear_nod = nod.eval_point([0.27, 0.46]);
+        let collar_rest = rest.eval_point([0.5, 0.72]);
+        let collar_nod = nod.eval_point([0.5, 0.72]);
+        assert!(
+            nose_nod[1] - nose_rest[1] > 0.02,
+            "nose should pitch downward: {} -> {}",
+            nose_rest[1],
+            nose_nod[1]
+        );
+        assert!(
+            ear_nod[1] < ear_rest[1] + 0.005,
+            "recessed ear/headphone should lift or hold steady when nodding: {} -> {}",
+            ear_rest[1],
+            ear_nod[1]
+        );
+        assert!(
+            (collar_nod[1] - collar_rest[1]).abs() < 0.004,
+            "collar must stay grounded: {} -> {}",
+            collar_rest[1],
+            collar_nod[1]
+        );
+    }
+
+    #[test]
+    fn portrait_deformer_neck_stays_continuous_under_extreme_yaw_and_roll() {
+        let pivots = sample_pivots();
+        let deformer = PortraitDeformer::new(
+            pivots,
+            Pose {
+                yaw: 0.9,
+                roll: 0.4,
+                pitch: 0.3,
+                ..Pose::default()
+            },
+            0.5,
+            [0., 0.],
+            ([0., 0.], [0., 0.]),
+            ([0., 0.], [0., 0.]),
+        );
+        let mut prev = deformer.eval_point([0.5, 0.56]);
+        for step in 1..=16 {
+            let y = 0.56 + 0.16 * (step as f32 / 16.);
+            let cur = deformer.eval_point([0.5, y]);
+            let jump = (cur[0] - prev[0]).hypot(cur[1] - prev[1]);
+            assert!(
+                jump < 0.025,
+                "neck discontinuity at y={y:.3}: jump={jump:.4}"
+            );
+            prev = cur;
+        }
+    }
+
+    #[test]
+    fn portrait_deformer_is_symmetric_under_opposite_yaw() {
+        let pivots = sample_pivots();
+        let left = PortraitDeformer::new(
+            pivots,
+            Pose {
+                yaw: -0.85,
+                pitch: 0.2,
+                ..Pose::default()
+            },
+            0.,
+            [0., 0.],
+            ([0., 0.], [0., 0.]),
+            ([0., 0.], [0., 0.]),
+        );
+        let right = PortraitDeformer::new(
+            pivots,
+            Pose {
+                yaw: 0.85,
+                pitch: 0.2,
+                ..Pose::default()
+            },
+            0.,
+            [0., 0.],
+            ([0., 0.], [0., 0.]),
+            ([0., 0.], [0., 0.]),
+        );
+        let pl = left.eval_point([0.41, 0.44]);
+        let pr = right.eval_point([0.59, 0.44]);
+        assert!(((pl[0] - 0.5) + (pr[0] - 0.5)).abs() < 1e-4);
+        assert!((pl[1] - pr[1]).abs() < 1e-4);
+    }
 
     #[test]
     fn identity_bezier_surface_preserves_grid_points() {

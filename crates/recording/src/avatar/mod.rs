@@ -19,6 +19,7 @@ mod gpu;
 mod idle_body;
 #[cfg(any(target_os = "macos", windows, test))]
 mod illustrated;
+pub mod importer;
 #[cfg(any(target_os = "macos", windows, test))]
 mod layers;
 #[cfg(target_os = "macos")]
@@ -39,6 +40,7 @@ mod views;
 #[cfg(windows)]
 mod win;
 
+pub use importer::{ai_avatar_prompt, import_avatar_from_path};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{AvatarWorker, RenderJob};
 pub use rig::{RigPackSummary, discover_custom_packs};

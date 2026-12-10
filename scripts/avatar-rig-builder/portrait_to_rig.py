@@ -502,22 +502,12 @@ def save_rig_pack(
     blush = Image.fromarray(b_arr, mode="RGBA")
 
     layer_specs = [
-        ("torso", "torso", 2, torso, [10, 12], [0.0, 0.0], None, False, True),
-        ("neck_shadow", "neckShadow", 3, neck_shadow, [6, 6], [0.0, 0.0], None, False, True),
-        ("face_base", "faceBase", 6, head_face, [14, 14], [0.18, 0.14], None, True, True),
-        ("blush", "blush", 8, blush, [6, 4], [0.18, 0.14], None, True, True),
-        ("eye_l_closed", "eyeClosedL", 16, eye_l_closed, [8, 6], [0.18, 0.14], None, True, True),
-        ("eye_r_closed", "eyeClosedR", 17, eye_r_closed, [8, 6], [0.18, 0.14], None, True, True),
-        ("mouth_lip_open", "mouthLipOpen", 32, mouth_open, [8, 6], [0.18, 0.14], None, True, True),
+        ("face_base", "faceBase", 6, head_face, [28, 32], [0.0, 0.0], None, True, True),
+        ("blush", "blush", 8, blush, [10, 8], [0.0, 0.0], None, True, True),
+        ("eye_l_closed", "eyeClosedL", 16, eye_l_closed, [12, 10], [0.0, 0.0], None, True, True),
+        ("eye_r_closed", "eyeClosedR", 17, eye_r_closed, [12, 10], [0.0, 0.0], None, True, True),
+        ("mouth_lip_open", "mouthLipOpen", 32, mouth_open, [12, 10], [0.0, 0.0], None, True, True),
     ]
-    if hair_split and np.array(hair_l.getchannel("A")).max() > 30:
-        layer_specs.append(
-            ("hair_side_l", "hairSideL", 40, hair_l, [8, 12], [0.22, 0.16], "hair_side_l", True, True)
-        )
-    if hair_split and np.array(hair_r.getchannel("A")).max() > 30:
-        layer_specs.append(
-            ("hair_side_r", "hairSideR", 41, hair_r, [8, 12], [0.22, 0.16], "hair_side_r", True, True)
-        )
 
     parts_json = []
     for pid, role, z, img, mesh, parallax, phys, head_attached, anchor_top in layer_specs:
@@ -601,17 +591,15 @@ def build_anime_pair(
     vision = detect_vision_landmarks(master, out_dir, f"{rig_id}_m")
     anchors = detect_anchors(master, expr_aligned, vision)
 
-    torso, neck_shadow, head_face, hair_l, hair_r = split_head_and_torso(
-        master, anchors, hair_split=hair_split
-    )
     el, er, mo = anchors["eye_l"], anchors["eye_r"], anchors["mouth"]
     eye_l_closed = make_ellipse_patch(master, expr_aligned, [el[0], el[1]], el[2] * 1.18, el[3] * 1.18)
     eye_r_closed = make_ellipse_patch(master, expr_aligned, [er[0], er[1]], er[2] * 1.18, er[3] * 1.18)
     mouth_open = make_ellipse_patch(master, expr_aligned, [mo[0], mo[1] + mo[3] * 0.08], mo[2] * 1.28, mo[3] * 1.28)
+    empty = Image.new("RGBA", (4, 4), (0, 0, 0, 0))
     save_rig_pack(
         rig_id, name, name_zh, out_dir, anchors, backdrop,
-        torso, neck_shadow, head_face, eye_l_closed, eye_r_closed, mouth_open,
-        hair_l, hair_r, hair_split, bubble_crop=bubble_crop,
+        empty, empty, master, eye_l_closed, eye_r_closed, mouth_open,
+        empty, empty, False, bubble_crop=bubble_crop,
     )
 
 
