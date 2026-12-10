@@ -45,6 +45,14 @@ _真实安装版界面。演示中的 NOVA 是原创虚构素材，不包含私�
 
 ## 五分钟开始
 
+使用 Homebrew 一行安装：
+
+```bash
+brew install --cask joeseesun/tap/capwise
+```
+
+或手动下载安装：
+
 1. 下载 Apple Silicon 版 [Capwise.dmg](https://github.com/joeseesun/capwise/releases/latest/download/Capwise.dmg)。
 2. 打开 DMG，将 **Capwise** 拖到 **Applications**，再启动「灵录」。
 3. 按引导授权屏幕录制；需要录人声或摄像头时，再授予相应权限。
@@ -179,7 +187,13 @@ cargo build --bin cap-gpui
 
 ### Install
 
-Download the Apple Silicon [Capwise.dmg](https://github.com/joeseesun/capwise/releases/latest/download/Capwise.dmg), drag Capwise to Applications, and follow the recording permission guide. This release targets macOS 13.3+ on Apple Silicon. Intel, Windows, and Linux packages have not been verified for this fork.
+Install via Homebrew:
+
+```bash
+brew install --cask joeseesun/tap/capwise
+```
+
+Or download the Apple Silicon [Capwise.dmg](https://github.com/joeseesun/capwise/releases/latest/download/Capwise.dmg), drag Capwise to Applications, and follow the recording permission guide. This release targets macOS 13.3+ on Apple Silicon. Intel, Windows, and Linux packages have not been verified for this fork.
 
 Core recording and editing do not require a Cap Cloud account. Optional AI features use your own model providers or installed ACP agents. Configure speech recognition, text generation, and image generation separately in Settings → AI Models.
 
