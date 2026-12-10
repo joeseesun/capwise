@@ -1558,7 +1558,9 @@ impl OnboardingWindow {
                                                 .cursor_pointer()
                                                 .mt(px(8.))
                                                 .on_click(|_, _, cx| {
-                                                    cx.open_url("https://github.com/joeseesun/capwise")
+                                                    cx.open_url(
+                                                        "https://github.com/joeseesun/capwise",
+                                                    )
                                                 }),
                                             )
                                         }),

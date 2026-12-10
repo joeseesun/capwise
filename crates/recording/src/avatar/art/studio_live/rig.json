@@ -1,0 +1,223 @@
+{
+  "schemaVersion": 1,
+  "id": "studio-live",
+  "name": "Mina (2.5D)",
+  "nameZh": "星语 2.5D",
+  "canvas": {
+    "width": 896,
+    "height": 896
+  },
+  "pivots": {
+    "neck": [
+      0.49833,
+      0.65625
+    ],
+    "head": [
+      0.49833,
+      0.49205
+    ],
+    "eyeL": [
+      0.40625,
+      0.41127
+    ],
+    "eyeR": [
+      0.5904,
+      0.41127
+    ],
+    "mouth": [
+      0.49888,
+      0.53795
+    ]
+  },
+  "framing": {
+    "bubble": [
+      0.1183,
+      0.0321,
+      0.76,
+      0.76
+    ],
+    "split": [
+      0.04,
+      0.02,
+      0.92,
+      0.96
+    ]
+  },
+  "backdrop": [
+    243,
+    239,
+    233,
+    255
+  ],
+  "physics": [
+    {
+      "id": "body",
+      "segments": 1,
+      "stiffness": 18.0,
+      "damping": 5.8,
+      "gain": 0.4,
+      "gravity": 0.12,
+      "driver": "voice"
+    },
+    {
+      "id": "hair_side_l",
+      "segments": 2,
+      "stiffness": 22.0,
+      "damping": 4.8,
+      "gain": 1.1,
+      "gravity": 0.38,
+      "driver": "head"
+    },
+    {
+      "id": "hair_side_r",
+      "segments": 2,
+      "stiffness": 22.0,
+      "damping": 4.8,
+      "gain": 1.1,
+      "gravity": 0.38,
+      "driver": "head"
+    }
+  ],
+  "parts": [
+    {
+      "id": "face_base",
+      "role": "faceBase",
+      "src": "parts/face_base.webp",
+      "zIndex": 6,
+      "bounds": [
+        63,
+        28,
+        770,
+        868
+      ],
+      "pivot": [
+        0.5,
+        0.515625
+      ],
+      "mesh": [
+        28,
+        32
+      ],
+      "parallax": [
+        0.0,
+        0.0
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": true
+    },
+    {
+      "id": "blush",
+      "role": "blush",
+      "src": "parts/blush.webp",
+      "zIndex": 8,
+      "bounds": [
+        313,
+        421,
+        268,
+        43
+      ],
+      "pivot": [
+        0.498884,
+        0.493862
+      ],
+      "mesh": [
+        10,
+        8
+      ],
+      "parallax": [
+        0.0,
+        0.0
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": true
+    },
+    {
+      "id": "eye_l_closed",
+      "role": "eyeClosedL",
+      "src": "parts/eye_l_closed.webp",
+      "zIndex": 16,
+      "bounds": [
+        282,
+        298,
+        165,
+        142
+      ],
+      "pivot": [
+        0.406808,
+        0.41183
+      ],
+      "mesh": [
+        12,
+        10
+      ],
+      "parallax": [
+        0.0,
+        0.0
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": true
+    },
+    {
+      "id": "eye_r_closed",
+      "role": "eyeClosedR",
+      "src": "parts/eye_r_closed.webp",
+      "zIndex": 17,
+      "bounds": [
+        445,
+        298,
+        169,
+        142
+      ],
+      "pivot": [
+        0.59096,
+        0.41183
+      ],
+      "mesh": [
+        12,
+        10
+      ],
+      "parallax": [
+        0.0,
+        0.0
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": true
+    },
+    {
+      "id": "mouth_lip_open",
+      "role": "mouthLipOpen",
+      "src": "parts/mouth_lip_open.webp",
+      "zIndex": 32,
+      "bounds": [
+        388,
+        446,
+        119,
+        78
+      ],
+      "pivot": [
+        0.499442,
+        0.541295
+      ],
+      "mesh": [
+        12,
+        10
+      ],
+      "parallax": [
+        0.0,
+        0.0
+      ],
+      "opacity": 1.0,
+      "overBangsAlpha": 0.0,
+      "anchorTop": true,
+      "headAttached": true
+    }
+  ]
+}

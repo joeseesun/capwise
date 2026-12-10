@@ -43,22 +43,36 @@ pub fn arm_from_env(cx: &mut App) {
             let replace = parts.next().unwrap_or_default();
             let apply = parts.next().is_some_and(|flag| flag == "all");
             cx.update(|cx| {
-                if let Some((_, editor)) = cx.global::<crate::app_windows::AppWindows>().editors.first().cloned() {
+                if let Some((_, editor)) = cx
+                    .global::<crate::app_windows::AppWindows>()
+                    .editors
+                    .first()
+                    .cloned()
+                {
                     let _ = editor.update(cx, |editor, window, cx| {
                         editor.harness_transcript_search(&find, &replace, window, cx);
                     });
                 }
             });
-            cx.background_executor().timer(Duration::from_millis(1200)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(1200))
+                .await;
             if apply {
                 cx.update(|cx| {
-                    if let Some((_, editor)) = cx.global::<crate::app_windows::AppWindows>().editors.first().cloned() {
+                    if let Some((_, editor)) = cx
+                        .global::<crate::app_windows::AppWindows>()
+                        .editors
+                        .first()
+                        .cloned()
+                    {
                         let _ = editor.update(cx, |editor, window, cx| {
                             editor.harness_transcript_replace_all(window, cx);
                         });
                     }
                 });
-                cx.background_executor().timer(Duration::from_millis(1200)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(1200))
+                    .await;
             }
         }
         // `CAP_GPUI_SNAPSHOT_PROMPTER=edit|menu`: put the teleprompter in that
@@ -66,10 +80,14 @@ pub fn arm_from_env(cx: &mut App) {
         if let Ok(state) = std::env::var("CAP_GPUI_SNAPSHOT_PROMPTER") {
             cx.update(|cx| {
                 if let Some(handle) = cx.global::<crate::app_windows::AppWindows>().teleprompter {
-                    let _ = handle.update(cx, |view, window, cx| view.harness_state(&state, window, cx));
+                    let _ = handle.update(cx, |view, window, cx| {
+                        view.harness_state(&state, window, cx)
+                    });
                 }
             });
-            cx.background_executor().timer(Duration::from_millis(500)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
         }
         let mut number = None;
         for _ in 0..20 {

@@ -94,6 +94,7 @@ const SIDEBAR_SPACER: f32 = 44.;
 pub enum Page {
     General,
     Quality,
+    Avatars,
     Teleprompter,
     Shortcuts,
     Cli,
@@ -118,6 +119,7 @@ impl Page {
     pub const ALL: &'static [Page] = &[
         Page::General,
         Page::Quality,
+        Page::Avatars,
         Page::Teleprompter,
         Page::Shortcuts,
         Page::Recordings,
@@ -164,6 +166,7 @@ impl Page {
         match self {
             Self::General => tr::settings::nav::general(),
             Self::Quality => tr::settings::nav::quality(),
+            Self::Avatars => tr::settings::nav::avatars(),
             Self::Teleprompter => tr::main::header::teleprompter(),
             Self::Shortcuts => tr::settings::nav::shortcuts(),
             Self::Cli => tr::settings::nav::cli(),
@@ -186,6 +189,7 @@ impl Page {
         match self {
             Self::General => "general",
             Self::Quality => "quality",
+            Self::Avatars => "avatars",
             Self::Teleprompter => "teleprompter",
             Self::Shortcuts => "hotkeys",
             Self::Cli => "cli",
@@ -215,6 +219,7 @@ impl Page {
             Self::Shortcuts => "icons/hotkeys.svg",
             Self::Cli => "icons/terminal.svg",
             Self::Quality => "icons/sliders-horizontal.svg",
+            Self::Avatars => "icons/smile.svg",
             Self::Recordings => "icons/folder-open.svg",
             Self::Screenshots => "icons/image.svg",
             Self::Automations => "icons/zap.svg",
@@ -795,7 +800,9 @@ pub struct SettingsWindow {
     pub(crate) settings: GeneralSettings,
     menu: Option<OpenMenu>,
     pub(crate) teleprompter: crate::settings_teleprompter::TeleprompterSettings,
+    pub(crate) avatars: crate::settings_avatars::AvatarSettingsState,
     _teleprompter_recording: gpui::Subscription,
+    _avatar_feeds: gpui::Subscription,
     page_scroll: ScrollHandle,
     instant_quality_anchor: ScrollAnchor,
     studio_quality_anchor: ScrollAnchor,
@@ -951,6 +958,12 @@ impl SettingsWindow {
                 cx.notify();
             }
         });
+        let feeds = crate::feeds::Feeds::global(cx);
+        let avatar_feeds = cx.observe(&feeds, |this: &mut Self, _, cx| {
+            if this.page == Page::Avatars {
+                cx.notify();
+            }
+        });
         let pages = crate::settings_pages::PagesState::new(window, cx);
         let page_scroll = ScrollHandle::new();
         let keyboard_nav = ui::keyboard_nav::install(window, cx, |this: &Self, _| {
@@ -962,7 +975,9 @@ impl SettingsWindow {
             page,
             pages,
             teleprompter: Default::default(),
+            avatars: Default::default(),
             _teleprompter_recording: teleprompter_recording,
+            _avatar_feeds: avatar_feeds,
             project_name: settings
                 .default_project_name_template
                 .clone()
@@ -2581,6 +2596,7 @@ impl SettingsWindow {
                     .children(match self.page {
                         Page::General => self.render_general(window, cx),
                         Page::Quality => self.render_recording_quality(cx),
+                        Page::Avatars => self.render_avatars_settings(cx),
                         Page::Recordings => self.render_recordings(cx),
                         Page::Screenshots => self.render_screenshots(cx),
                         Page::Shortcuts => self.render_shortcuts(cx),
@@ -5470,7 +5486,8 @@ mod tests {
     /// addresses by slug.
     #[test]
     fn every_page_round_trips_through_its_slug() {
-        assert_eq!(Page::ALL.len(), 10);
+        assert_eq!(Page::ALL.len(), 11);
+        assert_eq!(Page::from_slug("avatars"), Some(Page::Avatars));
         assert_eq!(Page::from_slug("teleprompter"), Some(Page::Teleprompter));
         for page in Page::ALL {
             assert_eq!(Page::from_slug(page.slug()), Some(*page));

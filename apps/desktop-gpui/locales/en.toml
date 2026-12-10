@@ -99,6 +99,7 @@ studio = { text = "Studio", context = "Recording mode name." }
 # The sidebar is 227px; the label gets what the 10px padding, 6px item padding,
 # 16px icon and 8px gap leave.
 about = { text = "About", max_px = 171, size = 13 }
+avatars = { text = "Avatars", max_px = 171, size = 13 }
 automations = { text = "Automations", max_px = 171, size = 13 }
 changelog = { text = "Changelog", max_px = 171, size = 13 }
 cli = { text = "CLI", max_px = 171, size = 13 }
@@ -4265,6 +4266,39 @@ fox = "Fox"
 raven = "Raven"
 retro_robot = "Retro Robot"
 silver_presenter = "Silver-haired Presenter"
+studio_live = "Mina (2.5D)"
+cyber_neko = "Cyber Neko (2.5D)"
+sakura_live = "Sakura (2.5D)"
+kaito_live = "Kaito (2.5D)"
+haru_live = "Haru (2.5D)"
+ren_live = "Ren (2.5D)"
+copy_prompt = "Copy Agent Dev Prompt"
+import_image = "Import Avatar Image or Pack…"
+open_folder = "Open Avatars Folder"
+prompt_copied = "Agent prompt copied — paste to Codex, Claude Code, or WorkBuddy"
+importing = "Building 2.5D avatar…"
+imported = "Installed avatar:"
+import_failed = "Could not import avatar"
+import_dialog_prompt = "Choose an AI avatar image (2x1 sheet or portrait) or pack folder"
+manage_avatars = "Manage Avatars…"
+
+[settings.avatars]
+studio_title = "Create with AI Agent & CLI"
+studio_description = "Copy the prompt to Codex, Claude Code, WorkBuddy, or any coding agent — it generates your character and calls the local Capwise CLI (`cap avatar import`) to rig, install, and activate it automatically. You can also import images directly here."
+show_prompt = "Preview Prompt"
+hide_prompt = "Hide Prompt"
+custom_title = "My Custom Avatars"
+custom_description = "Local 2.5D avatar packs installed on this Mac. Share any folder from the Avatars directory to install on another device."
+custom_empty = "No custom avatars yet. Copy the AI prompt above to generate an image, then import it here."
+builtin_title = "Built-in Avatars"
+builtin_description = "Switch between live camera and bundled 2.5D / illustrated avatars at any time."
+active = "Active"
+use_avatar = "Use"
+delete = "Delete"
+confirm_delete = "Confirm Delete"
+cancel = "Cancel"
+deleted = "Removed avatar:"
+delete_failed = "Could not remove avatar"
 
 [editor.cover_templates]
 canvas_hint = "Drag to move · Double-click text to edit"

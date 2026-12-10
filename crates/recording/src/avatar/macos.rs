@@ -1,33 +1,37 @@
 use super::{
-    AvatarFrame, AvatarKind,
-    animator::{Animator, CANVAS_HEIGHT},
+    AvatarFrame, AvatarKind, VoiceState,
+    animator::{Animator, DrawRequest},
     face::{FaceContours, FaceObservation},
 };
 use crate::NativeCameraFrame;
 use anyhow::{Context, anyhow};
 use cidre::{arc, cf, cm, cv, ns, vn, vt};
 use objc::{msg_send, sel, sel_impl};
+use std::path::PathBuf;
 
 unsafe extern "C" {
     fn CVPixelBufferGetBaseAddress(buffer: &cv::PixelBuf) -> *mut u8;
     fn CVPixelBufferGetBytesPerRow(buffer: &cv::PixelBuf) -> usize;
 }
 
-struct Job {
-    frame: NativeCameraFrame,
-    kind: AvatarKind,
-    split: bool,
-    ffmpeg: bool,
+pub(crate) struct RenderJob {
+    pub frame: NativeCameraFrame,
+    pub kind: AvatarKind,
+    pub split: bool,
+    pub transparent: bool,
+    pub voice: VoiceState,
+    pub custom_pack: Option<PathBuf>,
+    pub ffmpeg: bool,
 }
 
 pub(crate) struct AvatarWorker {
-    input: flume::Sender<Job>,
+    input: flume::Sender<RenderJob>,
     output: flume::Receiver<anyhow::Result<AvatarFrame>>,
 }
 
 impl AvatarWorker {
     pub fn new() -> anyhow::Result<Self> {
-        let (input, jobs) = flume::bounded::<Job>(1);
+        let (input, jobs) = flume::bounded::<RenderJob>(1);
         let (results, output) = flume::bounded(1);
         std::thread::Builder::new()
             .name("cartoon-camera".into())
@@ -46,21 +50,8 @@ impl AvatarWorker {
         Ok(Self { input, output })
     }
 
-    pub async fn render(
-        &self,
-        frame: NativeCameraFrame,
-        kind: AvatarKind,
-        split: bool,
-        ffmpeg: bool,
-    ) -> anyhow::Result<AvatarFrame> {
-        self.input
-            .send_async(Job {
-                frame,
-                kind,
-                split,
-                ffmpeg,
-            })
-            .await?;
+    pub async fn render(&self, job: RenderJob) -> anyhow::Result<AvatarFrame> {
+        self.input.send_async(job).await?;
         self.output.recv_async().await?
     }
 }
@@ -145,6 +136,10 @@ impl Renderer {
         };
         let left_eye = contour(regions.left_eye());
         let right_eye = contour(regions.right_eye());
+        let left_pupil = contour(regions.left_pupil());
+        let right_pupil = contour(regions.right_pupil());
+        let left_eyebrow = contour(regions.left_eyebrow());
+        let right_eyebrow = contour(regions.right_eyebrow());
         let outer_lips = contour(regions.outer_lips());
         let inner_lips = contour(regions.inner_lips());
         Ok(Some(FaceObservation {
@@ -154,6 +149,10 @@ impl Renderer {
             ..FaceContours {
                 left_eye: &left_eye,
                 right_eye: &right_eye,
+                left_pupil: &left_pupil,
+                right_pupil: &right_pupil,
+                left_eyebrow: &left_eyebrow,
+                right_eyebrow: &right_eyebrow,
                 outer_lips: &outer_lips,
                 inner_lips: &inner_lips,
             }
@@ -161,7 +160,7 @@ impl Renderer {
         }))
     }
 
-    fn render(&mut self, job: Job) -> anyhow::Result<AvatarFrame> {
+    fn render(&mut self, job: RenderJob) -> anyhow::Result<AvatarFrame> {
         let input = job
             .frame
             .sample_buf
@@ -173,9 +172,17 @@ impl Renderer {
         }
         let width = input.width();
         let height = input.height();
-        let canvas = self.animator.draw(job.kind, job.split, width, height)?;
+        let canvas = self.animator.draw(DrawRequest {
+            kind: job.kind,
+            split: job.split,
+            transparent: job.transparent,
+            voice: job.voice,
+            custom_pack: job.custom_pack.as_deref(),
+            width,
+            height,
+        })?;
         let canvas_width = canvas.width() as usize;
-        let canvas_height = CANVAS_HEIGHT as usize;
+        let canvas_height = canvas.height() as usize;
         let mut bgra = pixel_buffer(canvas_width, canvas_height, cv::PixelFormat::_32_BGRA)?;
         unsafe {
             bgra.lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT)
@@ -196,7 +203,7 @@ impl Renderer {
             .zip(canvas.data().chunks_exact(canvas_width * 4))
         {
             for (to, from) in row.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
-                to.copy_from_slice(&[from[2], from[1], from[0], 255]);
+                to.copy_from_slice(&[from[2], from[1], from[0], from[3]]);
             }
         }
         unsafe {
@@ -246,6 +253,96 @@ fn pixel_buffer(
         .map_err(|e| anyhow!("Avatar pixel buffer: {e:?}"))
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct StaticFaceLandmarks {
+    pub left_eye: Vec<[f32; 2]>,
+    pub right_eye: Vec<[f32; 2]>,
+    pub outer_lips: Vec<[f32; 2]>,
+    pub face_contour: Vec<[f32; 2]>,
+}
+
+pub(crate) fn detect_static_face_landmarks(img: &image::RgbaImage) -> Option<StaticFaceLandmarks> {
+    objc::rc::autoreleasepool(|| {
+        let width = img.width() as usize;
+        let height = img.height() as usize;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let mut bgra = pixel_buffer(width, height, cv::PixelFormat::_32_BGRA).ok()?;
+        unsafe {
+            bgra.lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT)
+                .result()
+                .ok()?;
+        }
+        let stride = unsafe { CVPixelBufferGetBytesPerRow(&bgra) };
+        let address = unsafe { CVPixelBufferGetBaseAddress(&bgra) };
+        if address.is_null() {
+            unsafe {
+                bgra.unlock_lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT);
+            }
+            return None;
+        }
+        let pixels = unsafe { std::slice::from_raw_parts_mut(address, stride * height) };
+        for (y, row) in pixels.chunks_mut(stride).take(height).enumerate() {
+            for x in 0..width {
+                let p = img.get_pixel(x as u32, y as u32).0;
+                let alpha = f32::from(p[3]) / 255.;
+                let blend = |c: u8| ((f32::from(c) * alpha) + 255. * (1. - alpha)).round() as u8;
+                let dst = &mut row[x * 4..x * 4 + 4];
+                dst[0] = blend(p[2]);
+                dst[1] = blend(p[1]);
+                dst[2] = blend(p[0]);
+                dst[3] = 255;
+            }
+        }
+        unsafe {
+            bgra.unlock_lock_base_addr(cv::pixel_buffer::LockFlags::DEFAULT);
+        }
+
+        let handler = vn::SequenceRequestHandler::new();
+        let landmarks = Request::new("VNDetectFaceLandmarksRequest").ok()?;
+        let requests = ns::Array::<vn::Request>::from_slice(&[landmarks.as_request()]);
+        handler.perform_on_cv_pixel_buf(&requests, &bgra).ok()?;
+        let results: *const ns::Array<vn::FaceObservation> =
+            unsafe { msg_send![landmarks.0, results] };
+        let results = unsafe { results.as_ref() }?;
+        let face = results.iter().max_by(|a, b| {
+            let a = a.bounding_box().size;
+            let b = b.bounding_box().size;
+            (a.width * a.height).total_cmp(&(b.width * b.height))
+        })?;
+        let regions = face.landmarks()?;
+        let bbox = face.bounding_box();
+        let w = width as f64;
+        let h = height as f64;
+        let to_px = |region: Option<arc::R<vn::FaceLandmarkRegion2d>>| -> Vec<[f32; 2]> {
+            region.map_or_else(Vec::new, |region| {
+                region
+                    .normalized_points()
+                    .iter()
+                    .map(|pt| {
+                        let gx = bbox.origin.x + pt.x * bbox.size.width;
+                        let gy = bbox.origin.y + pt.y * bbox.size.height;
+                        [(gx * w) as f32, ((1. - gy) * h) as f32]
+                    })
+                    .collect()
+            })
+        };
+        let left_eye = to_px(regions.left_eye());
+        let right_eye = to_px(regions.right_eye());
+        let outer_lips = to_px(regions.outer_lips());
+        if left_eye.is_empty() || right_eye.is_empty() || outer_lips.is_empty() {
+            return None;
+        }
+        Some(StaticFaceLandmarks {
+            left_eye,
+            right_eye,
+            outer_lips,
+            face_contour: to_px(regions.face_contour()),
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn vision_reports_head_angles_for_a_tilted_face() {
+    fn vision_reports_head_angles_and_expressions_for_a_tilted_face() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../apps/desktop-gpui/assets/personas/hanfu/blazer-smile.webp"
@@ -307,6 +404,11 @@ mod tests {
             (turned.roll.unwrap() - level.roll.unwrap()).abs() > 0.2,
             "{level:?} {turned:?}"
         );
+        assert!(
+            level.brows[0].is_some() && level.brows[1].is_some(),
+            "{level:?}"
+        );
+        assert!(level.smile.is_some(), "{level:?}");
     }
 
     #[tokio::test]
@@ -344,7 +446,15 @@ mod tests {
         let worker = AvatarWorker::new().unwrap();
         for kind in AvatarKind::ALL.into_iter().skip(1) {
             let result = worker
-                .render(frame.clone(), kind, kind.uses_illustration(), true)
+                .render(RenderJob {
+                    frame: frame.clone(),
+                    kind,
+                    split: kind.uses_illustration(),
+                    transparent: false,
+                    voice: VoiceState::default(),
+                    custom_pack: None,
+                    ffmpeg: true,
+                })
                 .await
                 .unwrap();
             let native = &result.native.sample_buf;

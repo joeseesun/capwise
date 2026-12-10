@@ -103,7 +103,11 @@ impl SettingsWindow {
                     .font_family(MONO_FONT)
                     .text_size(px(11.))
                     .text_color(theme.settings_muted())
-                    .child(format!("{} {}", tr::brand::alt_name(), env!("CARGO_PKG_VERSION"))),
+                    .child(format!(
+                        "{} {}",
+                        tr::brand::alt_name(),
+                        env!("CARGO_PKG_VERSION")
+                    )),
             )
             .child(
                 div()
@@ -226,7 +230,11 @@ impl SettingsWindow {
                 "https://tuijian.qiaomu.ai",
             ),
             ("about-x", "X".into(), "https://x.com/vista8"),
-            ("about-github", "GitHub".into(), "https://github.com/joeseesun"),
+            (
+                "about-github",
+                "GitHub".into(),
+                "https://github.com/joeseesun",
+            ),
         ];
         let last = links.len() - 1;
 
@@ -245,26 +253,33 @@ impl SettingsWindow {
                     .items_center()
                     .gap(px(8.))
                     .text_size(px(12.))
-                    .children(links.into_iter().enumerate().map(|(index, (id, label, url))| {
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
+                    .children(
+                        links
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, (id, label, url))| {
                                 div()
-                                    .id(id)
-                                    .cursor_pointer()
-                                    .text_color(theme.settings_text())
-                                    .hover(move |style| style.text_color(theme.settings_muted()))
-                                    .child(label)
-                                    .on_click(move |_, _, cx| cx.open_url(url)),
-                            )
-                            .when(index < last, |row| {
-                                row.child(
-                                    div().text_color(theme.settings_muted()).child("·"),
-                                )
-                            })
-                    })),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .id(id)
+                                            .cursor_pointer()
+                                            .text_color(theme.settings_text())
+                                            .hover(move |style| {
+                                                style.text_color(theme.settings_muted())
+                                            })
+                                            .child(label)
+                                            .on_click(move |_, _, cx| cx.open_url(url)),
+                                    )
+                                    .when(index < last, |row| {
+                                        row.child(
+                                            div().text_color(theme.settings_muted()).child("·"),
+                                        )
+                                    })
+                            }),
+                    ),
             )
             .child(
                 div()

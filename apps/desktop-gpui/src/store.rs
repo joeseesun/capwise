@@ -103,6 +103,8 @@ impl Default for CameraWindowState {
 pub struct PersistedState {
     #[serde(default)]
     pub camera_avatar: cap_recording::avatar::AvatarKind,
+    #[serde(default)]
+    pub camera_avatar_pack: Option<PathBuf>,
     pub camera_window: Option<CameraWindowState>,
     #[serde(default)]
     pub export: Option<ExportPrefs>,
@@ -197,6 +199,10 @@ pub fn app_data_dir() -> PathBuf {
             });
         base.join("so.cap.desktop")
     }
+}
+
+pub fn avatars_dir() -> PathBuf {
+    app_data_dir().join("avatars")
 }
 
 pub(crate) fn bundled_resource_dirs() -> Vec<PathBuf> {

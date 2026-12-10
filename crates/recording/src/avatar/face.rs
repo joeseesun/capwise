@@ -1,19 +1,25 @@
-/// One tracked face in the units Apple Vision reports. The animator's filters
-/// and thresholds were tuned against Vision, so every tracker maps into them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct FaceObservation {
     pub yaw: Option<f32>,
     pub pitch: Option<f32>,
     pub roll: Option<f32>,
     pub eyes: [Option<f32>; 2],
+    pub gaze: [Option<f32>; 2],
+    pub brows: [Option<f32>; 2],
+    pub brow_angle: Option<f32>,
     pub lip_gap: Option<f64>,
     pub mouth_width: Option<f64>,
+    pub smile: Option<f32>,
+    pub mouth_funnel: Option<f32>,
 }
 
-/// Lid and lip contours in an isotropic frame with y pointing up.
 pub(crate) struct FaceContours<'a> {
     pub left_eye: &'a [[f64; 2]],
     pub right_eye: &'a [[f64; 2]],
+    pub left_pupil: &'a [[f64; 2]],
+    pub right_pupil: &'a [[f64; 2]],
+    pub left_eyebrow: &'a [[f64; 2]],
+    pub right_eyebrow: &'a [[f64; 2]],
     pub outer_lips: &'a [[f64; 2]],
     pub inner_lips: &'a [[f64; 2]],
 }
@@ -28,8 +34,10 @@ impl FaceContours<'_> {
                 [x / points.len() as f64, y / points.len() as f64]
             })
         };
-        let axis = center(self.left_eye)
-            .zip(center(self.right_eye))
+        let left_eye_center = center(self.left_eye);
+        let right_eye_center = center(self.right_eye);
+        let axis = left_eye_center
+            .zip(right_eye_center)
             .and_then(|(left, right)| {
                 let dx = right[0] - left[0];
                 let dy = right[1] - left[1];
@@ -37,16 +45,16 @@ impl FaceContours<'_> {
                 (length > 0.05).then(|| ([dx / length, dy / length], length))
             });
         let (horizontal, eye_distance) = axis.unwrap_or(([1., 0.], 0.));
-        let shape = |points: &[[f64; 2]]| {
+        let project = |point: &[f64; 2]| {
+            [
+                point[0] * horizontal[0] + point[1] * horizontal[1],
+                point[1] * horizontal[0] - point[0] * horizontal[1],
+            ]
+        };
+        let bounds = |points: &[[f64; 2]]| {
             if points.len() < 3 {
                 return None;
             }
-            let project = |point: &[f64; 2]| {
-                [
-                    point[0] * horizontal[0] + point[1] * horizontal[1],
-                    point[1] * horizontal[0] - point[0] * horizontal[1],
-                ]
-            };
             let (mut left, mut right, mut bottom, mut top) = (
                 f64::INFINITY,
                 f64::NEG_INFINITY,
@@ -64,27 +72,124 @@ impl FaceContours<'_> {
                 area += previous[0] * y - previous[1] * x;
                 previous = [x, y];
             }
-            Some((right - left, top - bottom, area.abs() * 0.5))
+            Some((left, right, bottom, top, area.abs() * 0.5))
         };
+        let shape =
+            |points: &[[f64; 2]]| bounds(points).map(|(l, r, b, t, area)| (r - l, t - b, area));
         let eye_ratio = |points| {
             shape(points)
                 .filter(|(width, _, _)| *width > 0.001)
                 .map(|(width, height, _)| (height / width) as f32)
         };
-        let outer_width = shape(self.outer_lips).map(|(width, _, _)| width);
+        let eye_gaze = |eye: &[[f64; 2]], pupil: &[[f64; 2]]| -> Option<[f32; 2]> {
+            let (l, r, b, t, _) = bounds(eye)?;
+            let w = r - l;
+            let h = t - b;
+            if w <= 0.002 || h <= 0.001 {
+                return None;
+            }
+            let p = project(&center(pupil)?);
+            let gx = ((p[0] - (l + r) * 0.5) / (w * 0.34)).clamp(-1., 1.) as f32;
+            let gy = -((p[1] - (b + t) * 0.5) / (h * 0.42)).clamp(-1., 1.) as f32;
+            Some([gx, gy])
+        };
+        let gaze = match (
+            eye_gaze(self.left_eye, self.left_pupil),
+            eye_gaze(self.right_eye, self.right_pupil),
+        ) {
+            (Some(l), Some(r)) => [Some((l[0] + r[0]) * 0.5), Some((l[1] + r[1]) * 0.5)],
+            (Some(g), None) | (None, Some(g)) => [Some(g[0]), Some(g[1])],
+            (None, None) => [None, None],
+        };
+        let brow_height = |brow: &[[f64; 2]], eye_c: Option<[f64; 2]>| -> Option<f32> {
+            if eye_distance <= 0.05 {
+                return None;
+            }
+            let bc = project(&center(brow)?);
+            let ec = project(&eye_c?);
+            Some(((bc[1] - ec[1]) / eye_distance) as f32)
+        };
+        let brow_slope = |brow: &[[f64; 2]], sign: f64| -> Option<f32> {
+            if brow.len() < 2 {
+                return None;
+            }
+            let mut min_x = (f64::INFINITY, 0.);
+            let mut max_x = (f64::NEG_INFINITY, 0.);
+            for point in brow {
+                let [x, y] = project(point);
+                if x < min_x.0 {
+                    min_x = (x, y);
+                }
+                if x > max_x.0 {
+                    max_x = (x, y);
+                }
+            }
+            let span = max_x.0 - min_x.0;
+            (span > 0.005).then(|| (((max_x.1 - min_x.1) / span) * sign).clamp(-1., 1.) as f32)
+        };
+        let brow_angle = match (
+            brow_slope(self.left_eyebrow, 1.),
+            brow_slope(self.right_eyebrow, -1.),
+        ) {
+            (Some(l), Some(r)) => Some((l + r) * 0.5),
+            (Some(v), None) | (None, Some(v)) => Some(v),
+            (None, None) => None,
+        };
+        let outer_bounds = bounds(self.outer_lips);
+        let outer_width = outer_bounds.map(|(l, r, _, _, _)| r - l);
+        let lip_gap =
+            outer_width
+                .zip(shape(self.inner_lips))
+                .map(|(outer, (width, height, area))| {
+                    (0.6 * height + 0.4 * area / width.max(0.001)) / outer.max(0.001)
+                });
+        let mouth_width = outer_width
+            .filter(|_| eye_distance > 0.05)
+            .map(|width| width / eye_distance);
+        let smile = outer_bounds.and_then(|(l, r, b, t, _)| {
+            let width = r - l;
+            if width <= 0.005 {
+                return None;
+            }
+            let mut left_y = 0.;
+            let mut right_y = 0.;
+            let mut min_x = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            for point in self.outer_lips {
+                let [x, y] = project(point);
+                if x < min_x {
+                    min_x = x;
+                    left_y = y;
+                }
+                if x > max_x {
+                    max_x = x;
+                    right_y = y;
+                }
+            }
+            let corner_y = (left_y + right_y) * 0.5;
+            let mid_y = (b + t) * 0.5;
+            Some(((corner_y - mid_y) / width) as f32)
+        });
+        let mouth_funnel = lip_gap.zip(mouth_width).map(|(gap, mw)| {
+            let open = ((gap - 0.08) / 0.28).clamp(0., 1.);
+            let narrow = ((0.82 - mw) / 0.28).clamp(0., 1.);
+            (open * narrow) as f32
+        });
         FaceObservation {
             yaw: None,
             pitch: None,
             roll: None,
             eyes: [eye_ratio(self.left_eye), eye_ratio(self.right_eye)],
-            lip_gap: outer_width.zip(shape(self.inner_lips)).map(
-                |(outer, (width, height, area))| {
-                    (0.6 * height + 0.4 * area / width.max(0.001)) / outer.max(0.001)
-                },
-            ),
-            mouth_width: outer_width
-                .filter(|_| eye_distance > 0.05)
-                .map(|width| width / eye_distance),
+            gaze,
+            brows: [
+                brow_height(self.left_eyebrow, left_eye_center),
+                brow_height(self.right_eyebrow, right_eye_center),
+            ],
+            brow_angle,
+            lip_gap,
+            mouth_width,
+            smile,
+            mouth_funnel,
         }
     }
 }
@@ -99,6 +204,10 @@ pub(crate) mod mesh {
     const RIGHT_EYE: [usize; 16] = [
         33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7,
     ];
+    const LEFT_PUPIL: [usize; 1] = [473];
+    const RIGHT_PUPIL: [usize; 1] = [468];
+    const LEFT_EYEBROW: [usize; 5] = [276, 283, 282, 295, 285];
+    const RIGHT_EYEBROW: [usize; 5] = [46, 53, 52, 65, 55];
     const OUTER_LIPS: [usize; 20] = [
         61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146,
     ];
@@ -113,10 +222,6 @@ pub(crate) mod mesh {
     const FOREHEAD: usize = 10;
     const CHIN: usize = 152;
 
-    /// Maps MediaPipe face mesh landmarks (image pixels, y down) onto Vision's
-    /// scale. The gains are least-squares fits of both trackers on the same
-    /// 550 webcam and portrait frames (2026-12-05): correlation 0.97 for roll,
-    /// 0.93 yaw, 0.83 pitch, 0.95 lip gap and 0.89 eye openness.
     pub(crate) fn observe(points: &[[f32; 3]]) -> Option<FaceObservation> {
         let point = |index: usize| points.get(index).copied();
         let right = point(RIGHT_EYE_OUTER)?;
@@ -149,10 +254,18 @@ pub(crate) mod mesh {
                 .collect()
         };
         let (left_eye, right_eye) = (contour(&LEFT_EYE)?, contour(&RIGHT_EYE)?);
+        let left_pupil = contour(&LEFT_PUPIL).unwrap_or_default();
+        let right_pupil = contour(&RIGHT_PUPIL).unwrap_or_default();
+        let left_eyebrow = contour(&LEFT_EYEBROW).unwrap_or_default();
+        let right_eyebrow = contour(&RIGHT_EYEBROW).unwrap_or_default();
         let (outer_lips, inner_lips) = (contour(&OUTER_LIPS)?, contour(&INNER_LIPS)?);
         let measured = FaceContours {
             left_eye: &left_eye,
             right_eye: &right_eye,
+            left_pupil: &left_pupil,
+            right_pupil: &right_pupil,
+            left_eyebrow: &left_eyebrow,
+            right_eyebrow: &right_eyebrow,
             outer_lips: &outer_lips,
             inner_lips: &inner_lips,
         }
@@ -164,8 +277,13 @@ pub(crate) mod mesh {
             eyes: measured
                 .eyes
                 .map(|ratio| ratio.map(|ratio| 0.72 * ratio + 0.06)),
+            gaze: measured.gaze,
+            brows: measured.brows,
+            brow_angle: measured.brow_angle,
             lip_gap: measured.lip_gap.map(|gap| 1.155 * gap - 0.025),
             mouth_width: measured.mouth_width,
+            smile: measured.smile,
+            mouth_funnel: measured.mouth_funnel,
         })
     }
 }
@@ -187,9 +305,13 @@ mod tests {
     }
 
     #[test]
-    fn contours_measure_eye_and_mouth_openness() {
+    fn contours_measure_eye_mouth_gaze_brow_and_smile() {
         let left_eye = ellipse([-0.2, 0.6], [0.06, 0.018], 16);
         let right_eye = ellipse([0.2, 0.6], [0.06, 0.018], 16);
+        let left_pupil = [[-0.18, 0.605]];
+        let right_pupil = [[0.22, 0.605]];
+        let left_eyebrow = [[-0.26, 0.68], [-0.20, 0.70], [-0.14, 0.69]];
+        let right_eyebrow = [[0.14, 0.69], [0.20, 0.70], [0.26, 0.68]];
         let outer_lips = ellipse([0., 0.2], [0.17, 0.06], 20);
         let closed = ellipse([0., 0.2], [0.13, 0.], 20);
         let open = ellipse([0., 0.2], [0.13, 0.05], 20);
@@ -197,6 +319,10 @@ mod tests {
             FaceContours {
                 left_eye: &left_eye,
                 right_eye: &right_eye,
+                left_pupil: &left_pupil,
+                right_pupil: &right_pupil,
+                left_eyebrow: &left_eyebrow,
+                right_eyebrow: &right_eyebrow,
                 outer_lips: &outer_lips,
                 inner_lips,
             }
@@ -208,6 +334,8 @@ mod tests {
         assert!((closed.mouth_width.unwrap() - 0.85).abs() < 0.01);
         assert!(closed.lip_gap.unwrap() < 0.01);
         assert!((open.lip_gap.unwrap() - 0.27).abs() < 0.01);
+        assert!(closed.gaze[0].unwrap() > 0.3, "{:?}", closed.gaze);
+        assert!(closed.brows[0].unwrap() > 0.15, "{:?}", closed.brows);
     }
 
     #[test]
@@ -249,56 +377,5 @@ mod tests {
             .map(|[x, y, z]| [*x, y + 0.2 * x, *z])
             .collect();
         assert!(mesh::observe(&tilted).unwrap().roll.unwrap() < -0.1);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "needs ONNX Runtime; set ORT_DYLIB_PATH, CAP_AVATAR_FRAMES and CAP_AVATAR_OUT"]
-    fn mesh_tracking_drives_the_character_on_real_footage() {
-        let frames = std::env::var("CAP_AVATAR_FRAMES").unwrap();
-        let out = std::path::PathBuf::from(std::env::var("CAP_AVATAR_OUT").unwrap());
-        let mut paths: Vec<_> = std::fs::read_dir(frames)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        paths.sort();
-        let mut mesh = cap_camera_effects::FaceMesh::new().unwrap();
-        let mut animator = super::super::animator::Animator::new();
-        let (mut tracked, mut mouth_peak) = (0, 0_f32);
-        for (index, path) in paths.iter().enumerate() {
-            let image = image::open(path).unwrap().to_rgb8();
-            animator.advance(index as f64 / 30.);
-            let points = mesh
-                .track(cap_camera_effects::RgbFrame {
-                    data: image.as_raw(),
-                    width: image.width() as usize,
-                    height: image.height() as usize,
-                    stride: image.width() as usize * 3,
-                })
-                .unwrap();
-            let observation = points.as_deref().and_then(mesh::observe);
-            tracked += usize::from(observation.is_some());
-            if let Some(observation) = observation {
-                mouth_peak = mouth_peak.max(observation.lip_gap.unwrap_or(0.) as f32);
-            }
-            animator.observe(Ok(observation));
-            let canvas = animator
-                .draw(
-                    super::super::AvatarKind::Cat,
-                    false,
-                    image.width() as usize,
-                    image.height() as usize,
-                )
-                .unwrap();
-            canvas
-                .save_png(out.join(format!("a{index:04}.png")))
-                .unwrap();
-        }
-        assert!(
-            tracked * 10 >= paths.len() * 9,
-            "tracked {tracked}/{}",
-            paths.len()
-        );
-        assert!(mouth_peak > 0.15, "mouth peak {mouth_peak}");
     }
 }

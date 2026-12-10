@@ -151,6 +151,7 @@ mod session;
 mod settings_about;
 mod settings_agents;
 mod settings_ai;
+mod settings_avatars;
 mod settings_cover;
 mod settings_pages;
 mod settings_speech;

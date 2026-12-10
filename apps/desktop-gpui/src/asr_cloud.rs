@@ -413,7 +413,9 @@ fn tidy(text: &str) -> String {
     let mut rest = text;
     while let Some(start) = rest.find("<|") {
         out.push_str(&rest[..start]);
-        rest = rest[start..].find("|>").map_or("", |end| &rest[start + end + 2..]);
+        rest = rest[start..]
+            .find("|>")
+            .map_or("", |end| &rest[start + end + 2..]);
     }
     out.push_str(rest);
     out.chars()
@@ -625,8 +627,13 @@ async fn send_once(
             if doubao_stream::selected(&endpoint.model) {
                 return doubao_stream::recognize(request, wav, duration_ms).await;
             }
-            if matches!(endpoint.model.trim(), "volc.seedasr.auc" | "volc.bigasr.auc") {
-                return Err(Failure::Fatal(tr::ai::asr::doubao::file_resource().to_string()));
+            if matches!(
+                endpoint.model.trim(),
+                "volc.seedasr.auc" | "volc.bigasr.auc"
+            ) {
+                return Err(Failure::Fatal(
+                    tr::ai::asr::doubao::file_resource().to_string(),
+                ));
             }
             let options = doubao_options(&endpoint.model, context);
             let audio = base64::engine::general_purpose::STANDARD.encode(wav);
@@ -646,7 +653,10 @@ async fn send_once(
                 .map_err(|error| Failure::Fatal(error.to_string()))?;
             let mut form = reqwest::multipart::Form::new()
                 .text("model", endpoint.model.clone())
-                .text("response_format", if segments { "verbose_json" } else { "json" });
+                .text(
+                    "response_format",
+                    if segments { "verbose_json" } else { "json" },
+                );
             if segments {
                 form = form.text("timestamp_granularities[]", "segment");
             }
@@ -656,7 +666,11 @@ async fn send_once(
             let builder = client
                 .post(format!("{base}/audio/transcriptions"))
                 .multipart(form.part("file", file));
-            if key.is_empty() { builder } else { builder.bearer_auth(key) }
+            if key.is_empty() {
+                builder
+            } else {
+                builder.bearer_auth(key)
+            }
         }
         Protocol::LlamaAsr => {
             let audio = base64::engine::general_purpose::STANDARD.encode(wav);
@@ -683,7 +697,11 @@ async fn send_once(
                 "asr_options": { "language": "auto" },
                 "stream": false,
             }));
-            if key.is_empty() { builder } else { builder.bearer_auth(key) }
+            if key.is_empty() {
+                builder
+            } else {
+                builder.bearer_auth(key)
+            }
         }
     };
     let response = builder
@@ -708,7 +726,10 @@ async fn send_once(
                     return Err(Failure::Fatal(tr::asr::quota(name, &detail)));
                 }
                 if code.starts_with("4500001")
-                    && mentions(&detail, &["auth", "key", "token", "permission", "resource", "unauthor"])
+                    && mentions(
+                        &detail,
+                        &["auth", "key", "token", "permission", "resource", "unauthor"],
+                    )
                 {
                     return Err(Failure::Fatal(tr::asr::auth_failed(name)));
                 }
@@ -907,7 +928,10 @@ fn utterance_words(utterance: &Utterance, offset: f64) -> Vec<CaptionWord> {
                 Some(last)
                     if !after_space
                         && !is_cjk(c)
-                        && last.chars().last().is_some_and(|p| !is_cjk(p) && !is_punctuation(p)) =>
+                        && last
+                            .chars()
+                            .last()
+                            .is_some_and(|p| !is_cjk(p) && !is_punctuation(p)) =>
                 {
                     last.push(c)
                 }
@@ -922,7 +946,12 @@ fn utterance_words(utterance: &Utterance, offset: f64) -> Vec<CaptionWord> {
             .into_iter()
             .map(|piece| {
                 let span = (end - start) * width(&piece).max(0.5) / total.max(0.5);
-                let word = CaptionWord { text: piece, start: at, end: at + span, hidden: false };
+                let word = CaptionWord {
+                    text: piece,
+                    start: at,
+                    end: at + span,
+                    hidden: false,
+                };
                 at += span;
                 word
             })
@@ -935,7 +964,10 @@ fn utterance_words(utterance: &Utterance, offset: f64) -> Vec<CaptionWord> {
             continue;
         };
         if index > 0 {
-            let marks: String = rest[..found].chars().filter(|c| is_punctuation(*c)).collect();
+            let marks: String = rest[..found]
+                .chars()
+                .filter(|c| is_punctuation(*c))
+                .collect();
             words[index - 1].text.push_str(&marks);
         }
         rest = &rest[found + words[index].text.len()..];
@@ -1012,7 +1044,10 @@ fn segments_from(pieces: Vec<(f64, Vec<Utterance>)>) -> Vec<CaptionSegment> {
 // ---- the job -----------------------------------------------------------------
 
 fn terms(hints: &[String]) -> impl Iterator<Item = &str> {
-    hints.iter().map(|term| term.trim()).filter(|term| !term.is_empty())
+    hints
+        .iter()
+        .map(|term| term.trim())
+        .filter(|term| !term.is_empty())
 }
 
 /// Doubao's `corpus.context`: the names and terms the user asked to keep.
@@ -1037,7 +1072,9 @@ fn doubao_context(hints: &[String]) -> String {
 fn prompt_context(hints: &[String]) -> String {
     let joined = terms(hints).collect::<Vec<_>>().join(", ");
     let chars: Vec<char> = joined.chars().collect();
-    chars[chars.len().saturating_sub(PROMPT_BUDGET)..].iter().collect()
+    chars[chars.len().saturating_sub(PROMPT_BUDGET)..]
+        .iter()
+        .collect()
 }
 
 /// Qwen3-ASR's background text: the terms, as many as fit.
@@ -1217,13 +1254,17 @@ fn run(
                     } else {
                         (piece, 0.0)
                     };
-                    recognize(client, request, piece).await.map(|found| (start + offset, found))
+                    recognize(client, request, piece)
+                        .await
+                        .map(|found| (start + offset, found))
                 }
             }))
             .buffered(concurrency)
             .collect()
             .await;
-        Ok(segments_from(results.into_iter().collect::<Result<Vec<_>, _>>()?))
+        Ok(segments_from(
+            results.into_iter().collect::<Result<Vec<_>, _>>()?,
+        ))
     })
 }
 
@@ -1241,7 +1282,9 @@ pub fn test(id: &str, key: &str, endpoint: &Endpoint) -> Result<u128, String> {
         return Err(tr::asr::no_key((service.name)()));
     }
     let tone: Vec<f32> = (0..SAMPLE_RATE * 2)
-        .map(|index| (index as f32 * 440.0 * std::f32::consts::TAU / SAMPLE_RATE as f32).sin() * 0.2)
+        .map(|index| {
+            (index as f32 * 440.0 * std::f32::consts::TAU / SAMPLE_RATE as f32).sin() * 0.2
+        })
         .collect();
     let key = key.trim().to_string();
     let request = Request {
@@ -1299,7 +1342,12 @@ mod tests {
 
     #[test]
     fn long_lines_break_at_clauses_and_english_keeps_spaces() {
-        let word = |text: &str, i: usize| CaptionWord { text: text.into(), start: i as f32, end: i as f32 + 0.5, hidden: false };
+        let word = |text: &str, i: usize| CaptionWord {
+            text: text.into(),
+            start: i as f32,
+            end: i as f32 + 0.5,
+            hidden: false,
+        };
         let text = "我们今天先介绍一下这个产品的背景，然后再看具体的使用方法";
         let utterance = Utterance {
             start_time: 0.0,
@@ -1309,11 +1357,19 @@ mod tests {
                 .chars()
                 .filter(|c| !is_punctuation(*c))
                 .enumerate()
-                .map(|(i, c)| Word { start_time: i as f64 * 500.0, end_time: i as f64 * 500.0 + 400.0, text: c.to_string() })
+                .map(|(i, c)| Word {
+                    start_time: i as f64 * 500.0,
+                    end_time: i as f64 * 500.0 + 400.0,
+                    text: c.to_string(),
+                })
                 .collect(),
         };
         let lines = caption_lines(utterance_words(&utterance, 0.0));
-        assert!(lines.iter().all(|line| width(&join(line)) <= LINE_MAX_WIDTH));
+        assert!(
+            lines
+                .iter()
+                .all(|line| width(&join(line)) <= LINE_MAX_WIDTH)
+        );
         assert_eq!(join(&lines[0]), "我们今天先介绍一下这个产品的背景，");
         let english = vec![word("Hello", 0), word("world.", 1), word("Capwise", 2)];
         assert_eq!(join(&english), "Hello world. Capwise");
