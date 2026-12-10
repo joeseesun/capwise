@@ -250,7 +250,10 @@ pub(crate) fn search(kind: StickerKind, query: &str) -> Vec<&'static Sticker> {
             .iter()
             .filter_map(|id| pool.iter().find(|sticker| sticker.id == *id))
             .collect();
-        first.extend(pool.iter().filter(|sticker| !pinned.contains(&sticker.id.as_str())));
+        first.extend(
+            pool.iter()
+                .filter(|sticker| !pinned.contains(&sticker.id.as_str())),
+        );
         return first;
     }
     let dashed = query.replace(char::is_whitespace, "-");
@@ -280,11 +283,17 @@ pub(crate) fn search(kind: StickerKind, query: &str) -> Vec<&'static Sticker> {
 /// warnings wiggle, hearts and flames pulse, everything else pops.
 pub(crate) fn default_motion(
     sticker: &Sticker,
-) -> (cap_project::ImageMotion, cap_project::ImageEmphasis, cap_project::ImageMotion) {
+) -> (
+    cap_project::ImageMotion,
+    cap_project::ImageEmphasis,
+    cap_project::ImageMotion,
+) {
     use cap_project::{ImageEmphasis as E, ImageMotion as M};
     let id = sticker.id.as_str();
     let has = |word: &str| id.split('-').any(|part| part == word);
-    let arrow = id.starts_with("arrow") || id.starts_with("move-") || id.starts_with("corner-")
+    let arrow = id.starts_with("arrow")
+        || id.starts_with("move-")
+        || id.starts_with("corner-")
         || id.starts_with("backhand-index-pointing");
     let (enter, emphasis) = if arrow && has("right") {
         (M::SlideRight, E::NudgeRight)
@@ -317,10 +326,10 @@ pub(crate) fn svg(sticker: &Sticker, color: &str, stroke: f32) -> String {
         ),
         StickerKind::Icon => format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{}</svg>"#,
-            sticker
-                .body
-                .replace("currentColor", color)
-                .replace(r#"stroke-width="2""#, &format!(r#"stroke-width="{stroke}""#))
+            sticker.body.replace("currentColor", color).replace(
+                r#"stroke-width="2""#,
+                &format!(r#"stroke-width="{stroke}""#)
+            )
         ),
     }
 }
@@ -346,14 +355,18 @@ pub(crate) fn rasterize(svg: &str, size: u32) -> Option<image::RgbaImage> {
 }
 
 /// A picker thumbnail in gpui's BGRA.
-pub(crate) fn thumbnail(sticker: &Sticker, color: &str, stroke: f32) -> Option<std::sync::Arc<gpui::RenderImage>> {
+pub(crate) fn thumbnail(
+    sticker: &Sticker,
+    color: &str,
+    stroke: f32,
+) -> Option<std::sync::Arc<gpui::RenderImage>> {
     let mut image = rasterize(&svg(sticker, color, stroke), 64)?;
     for pixel in image.pixels_mut() {
         pixel.0.swap(0, 2);
     }
-    Some(std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![
-        image::Frame::new(image)
-    ])))
+    Some(std::sync::Arc::new(gpui::RenderImage::new(
+        smallvec::smallvec![image::Frame::new(image)],
+    )))
 }
 
 /// Writes the sticker as a 512 px PNG for import and returns its path.
@@ -362,15 +375,23 @@ pub(crate) fn write_png(sticker: &Sticker, color: &str, stroke: f32) -> Result<P
         .ok_or_else(|| "sticker could not be drawn".to_string())?;
     // The file name becomes the layer's name on the timeline, so it is the
     // sticker's own name; the colour picks the folder.
-    let directory = std::env::temp_dir().join("capwise-stickers").join(match sticker.kind {
-        StickerKind::Emoji => "emoji".to_owned(),
-        StickerKind::Icon => color.trim_start_matches('#').to_ascii_lowercase(),
-    });
+    let directory = std::env::temp_dir()
+        .join("capwise-stickers")
+        .join(match sticker.kind {
+            StickerKind::Emoji => "emoji".to_owned(),
+            StickerKind::Icon => color.trim_start_matches('#').to_ascii_lowercase(),
+        });
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let name: String = sticker
         .name
         .chars()
-        .map(|c| if c == '/' || c == ':' || c.is_control() { '-' } else { c })
+        .map(|c| {
+            if c == '/' || c == ':' || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
         .collect();
     let path = directory.join(format!("{}.png", name.trim()));
     image
@@ -388,9 +409,21 @@ mod tests {
         assert!(STICKERS.emoji.len() > 1000);
         assert!(STICKERS.icons.len() > 1500);
         assert_eq!(search(StickerKind::Emoji, "")[0].id, "fire");
-        assert!(search(StickerKind::Emoji, "火箭").iter().any(|s| s.id == "rocket"));
-        assert!(search(StickerKind::Icon, "箭头").iter().any(|s| s.id.contains("arrow")));
-        assert!(search(StickerKind::Icon, "arrow right").iter().any(|s| s.id == "arrow-right"));
+        assert!(
+            search(StickerKind::Emoji, "火箭")
+                .iter()
+                .any(|s| s.id == "rocket")
+        );
+        assert!(
+            search(StickerKind::Icon, "箭头")
+                .iter()
+                .any(|s| s.id.contains("arrow"))
+        );
+        assert!(
+            search(StickerKind::Icon, "arrow right")
+                .iter()
+                .any(|s| s.id == "arrow-right")
+        );
     }
 
     #[test]
@@ -407,10 +440,22 @@ mod tests {
             default_motion(find(StickerKind::Icon, "arrow-right")),
             (M::SlideRight, E::NudgeRight, M::Fade)
         );
-        assert_eq!(default_motion(find(StickerKind::Icon, "arrow-down")).1, E::NudgeDown);
-        assert_eq!(default_motion(find(StickerKind::Emoji, "check-mark-button")).0, M::Stamp);
-        assert_eq!(default_motion(find(StickerKind::Emoji, "warning")).1, E::Wiggle);
-        assert_eq!(default_motion(find(StickerKind::Emoji, "red-heart")).1, E::Pulse);
+        assert_eq!(
+            default_motion(find(StickerKind::Icon, "arrow-down")).1,
+            E::NudgeDown
+        );
+        assert_eq!(
+            default_motion(find(StickerKind::Emoji, "check-mark-button")).0,
+            M::Stamp
+        );
+        assert_eq!(
+            default_motion(find(StickerKind::Emoji, "warning")).1,
+            E::Wiggle
+        );
+        assert_eq!(
+            default_motion(find(StickerKind::Emoji, "red-heart")).1,
+            E::Pulse
+        );
         assert_eq!(default_motion(find(StickerKind::Emoji, "rocket")).0, M::Pop);
     }
 
@@ -420,7 +465,11 @@ mod tests {
         let drawn = svg(icon, "#ff0000", 3.);
         assert!(drawn.contains("#ff0000") && drawn.contains(r#"stroke-width="3""#));
         let image = rasterize(&drawn, 64).unwrap();
-        assert!(image.pixels().any(|pixel| pixel.0[3] > 0 && pixel.0[0] > 200));
+        assert!(
+            image
+                .pixels()
+                .any(|pixel| pixel.0[3] > 0 && pixel.0[0] > 200)
+        );
         let emoji = search(StickerKind::Emoji, "")[0];
         assert!(rasterize(&svg(emoji, "#000", 2.), 64).is_some());
     }

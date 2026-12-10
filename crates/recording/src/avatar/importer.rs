@@ -16,37 +16,117 @@ const CANVAS: u32 = 896;
 
 pub fn ai_avatar_prompt(is_zh: bool) -> &'static str {
     if is_zh {
-        r#"请生成一张 16:9 横版「2x1 虚拟主播角色双联表情图」（左半边与右半边并排，纯白无纹理背景 #FFFFFF，无边框，无中缝分割线，无任何文字水印）：
+        r#"请你作为我的 AI 虚拟形象开发助手，为我制作并直接安装一套可用于 Capwise 的 2.5D 虚拟主播头像。
 
-【角色设定（可替换为你想要的角色）】
-精致现代二次元/轻插画风格半身肖像，年轻有亲和力的创作者，柔顺深色短发，戴轻量黑框眼镜，穿简洁米白色针织开衫与浅色内搭，清晰脖颈与双肩，正面直视镜头，柔和工作室补光，干净细腻线条，高品质赛璐璐厚涂质感。
+## 1. 我想要的角色设定（请按此创作，可自行补充精致细节）
+- 角色描述：[把这里替换成你想要的角色，例如：戴银框眼镜、黑发微卷的年轻程序员，穿米白色针织开衫与浅灰内搭，温和有亲和力]
+- 画风要求：精致现代二次元 / 轻插画半身像，干净线条，高品质赛璐璐厚涂质感，柔和工作室补光，纯白无纹理背景（#FFFFFF），不要任何文字、边框或水印。
 
-【构图与一致性要求（非常重要）】
-- 左半边（默认态）：角色完全居中正面半身像，头顶留白约 10%，胸口至肩膀自然出镜，双眼睁开、清澈有神，嘴唇闭合、自然温柔微笑。
-- 右半边（表情态）：与左半边完全相同的角色、完全一致的头部位置、大小、构图、发型、衣服、光线和纯白背景；仅改变面部表情为「开心弯眼闭眼微笑 + 自然张嘴说话的活泼口型」。
-- 画面中除了左、右两个角色半身像外，不要出现任何道具文字、网格线或装饰背景。"#
+## 2. 生成高一致性素材（优先双图模式，其次 2×1 双联图）
+请使用你当前环境可用的生图工具（如 gflow、Gemini / Imagen、GPT Image、Seedream / 即梦、Flux 等）：
+- **方式 A（推荐，精度最高：生成 2 张图）**：
+  1. `master.png`（默认态）：1:1 正面半身肖像，角色完全居中、正视镜头、头顶留白约 10%、清晰展示脖颈与双肩；双眼睁开有神，嘴唇闭合自然微笑；纯白背景 `#FFFFFF`。
+  2. `expr.png`（表情态）：基于 `master.png` 做图生图（i2i / edit），严格锁定角色身份、头身位置、比例、构图、发型、衣服、光影和纯白背景 100% 一致；**只把面部改成开心弯眼闭眼 + 自然张嘴说话的活泼口型**。
+- **方式 B（若只方便出 1 张图）**：生成一张 16:9 横版 `2×1` 双联表情图 `sheet.png`（左半边默认态、右半边闭眼张嘴态，纯白背景无中缝线）。
+
+## 3. 调用 Capwise CLI 自动绑骨、校验并一键安装启用
+素材生成后，请直接运行本机 Capwise CLI 完成自动抠图、五官定位、2.5D 绑骨打包与安装：
+
+```bash
+CAP_CLI=$(command -v cap || true)
+for cand in \
+  "/Applications/Capwise.app/Contents/MacOS/cap-cli" \
+  "/Applications/Capwise Avatar Preview.app/Contents/MacOS/cap-cli"; do
+  if [ -z "$CAP_CLI" ] && [ -x "$cand" ]; then
+    CAP_CLI="$cand"
+  fi
+done
+
+# 1) 查看 2.5D 头像协议与安装目录
+"$CAP_CLI" avatar spec --json
+
+# 2) 自动绑骨并安装启用（双图方式 A）
+"$CAP_CLI" avatar import master.png --expr expr.png \
+  --name "Custom Avatar" --name-zh "我的自定义形象" --activate --json
+
+# 若采用方式 B（2x1 双联图或单张正面图），改用：
+# "$CAP_CLI" avatar import sheet.png --name "Custom Avatar" --name-zh "我的自定义形象" --activate --json
+
+# 3) 验收安装结果
+"$CAP_CLI" avatar list --json
+```
+
+完成后请把生成的图片预览、已安装的头像名称和本地路径告诉我，我回到 Capwise「设置 → 虚拟形象」即可直接使用。"#
     } else {
-        r#"Generate a 16:9 horizontal 2x1 VTuber avatar expression sheet (left half and right half side by side on a pure flat solid white #FFFFFF background, no border, no divider line, no text or watermarks):
+        r#"Act as my AI avatar creator and build + install a ready-to-use 2.5D virtual avatar directly into Capwise using its local CLI.
 
-[CHARACTER — replace with your desired persona]
-Refined modern anime / stylized illustration bust portrait of a friendly creator, soft dark hair, lightweight glasses, clean cream knit cardigan over a light tee, clear neck and shoulders, facing straight toward the camera, soft studio lighting, crisp lineart, high-craft cel-shaded finish.
+## 1. Character Brief (replace the bracketed description)
+- Persona: [Replace with your desired persona, e.g. friendly young developer with soft dark hair, thin silver glasses, cream knit cardigan over a light tee]
+- Style: Refined modern anime / stylized bust illustration, clean lineart, high-craft cel-shaded finish, soft studio lighting, pure flat solid white #FFFFFF background, zero text, borders, or watermarks.
 
-[COMPOSITION & CONSISTENCY — important]
-- Left half (neutral master): centered front-facing upper-body portrait with ~10% headroom, chest and shoulders clearly visible, eyes wide open looking forward, gentle relaxed closed-mouth smile.
-- Right half (expression state): exact same character in the exact same head position, scale, framing, hairstyle, outfit, lighting, and pure white background; change ONLY the facial expression to happy curved closed eyes and a neat open speaking mouth.
-- Pure solid white background only, with zero text, UI frames, or center lines."#
+## 2. Generate Consistent Portrait Assets (2-image pair preferred, or 2x1 sheet)
+Use any image-generation tool/MCP/CLI available in your environment (e.g. gflow, Gemini/Imagen, GPT Image, Flux, Seedream):
+- **Option A (Recommended — highest accuracy, 2 images)**:
+  1. `master.png` (neutral): 1:1 centered front-facing upper-body portrait with ~10% headroom, clear neck and shoulders, eyes wide open looking forward, gentle closed-mouth smile, pure `#FFFFFF` background.
+  2. `expr.png` (expression): image-to-image edit from `master.png` locking identity, head position, scale, framing, hair, outfit, lighting, and white background 100% identical — change ONLY the face to happy curved closed eyes and a neat open speaking mouth.
+- **Option B (Single 16:9 sheet)**: generate one 16:9 horizontal 2x1 expression sheet `sheet.png` (left: neutral open eyes, right: happy closed eyes + open speaking mouth, pure white background, no divider line).
+
+## 3. Build, Validate, Install & Activate via Capwise CLI
+Run the local Capwise CLI to remove background, detect landmarks, pack the 2.5D rig, and activate it:
+
+```bash
+CAP_CLI=$(command -v cap || true)
+for cand in \
+  "/Applications/Capwise.app/Contents/MacOS/cap-cli" \
+  "/Applications/Capwise Avatar Preview.app/Contents/MacOS/cap-cli"; do
+  if [ -z "$CAP_CLI" ] && [ -x "$cand" ]; then
+    CAP_CLI="$cand"
+  fi
+done
+
+# 1) Inspect Cap Rig v1 spec and target directory
+"$CAP_CLI" avatar spec --json
+
+# 2) Build, install, and activate (Option A: 2-image pair)
+"$CAP_CLI" avatar import master.png --expr expr.png \
+  --name "Custom Avatar" --activate --json
+
+# Or for Option B (2x1 sheet or single front portrait):
+# "$CAP_CLI" avatar import sheet.png --name "Custom Avatar" --activate --json
+
+# 3) Verify installation
+"$CAP_CLI" avatar list --json
+```
+
+When done, show me the installed avatar name and pack path so I can use it immediately in Capwise (Settings -> Avatars)."#
     }
+}
+
+#[derive(Default, Clone, Copy, Debug)]
+pub struct ImportAvatarOptions<'a> {
+    pub expr_image: Option<&'a Path>,
+    pub name: Option<&'a str>,
+    pub name_zh: Option<&'a str>,
+    pub id: Option<&'a str>,
 }
 
 pub fn import_avatar_from_path(
     source: &Path,
     avatars_root: &Path,
 ) -> anyhow::Result<RigPackSummary> {
+    import_avatar_with_options(source, avatars_root, ImportAvatarOptions::default())
+}
+
+pub fn import_avatar_with_options(
+    source: &Path,
+    avatars_root: &Path,
+    options: ImportAvatarOptions<'_>,
+) -> anyhow::Result<RigPackSummary> {
     std::fs::create_dir_all(avatars_root)
         .with_context(|| format!("Creating avatars directory {}", avatars_root.display()))?;
 
     if source.is_dir() {
-        return install_existing_pack_dir(source, avatars_root);
+        return install_existing_pack_dir(source, avatars_root, options);
     }
     if source
         .file_name()
@@ -55,24 +135,32 @@ pub fn import_avatar_from_path(
         let parent = source
             .parent()
             .context("rig.json has no parent directory")?;
-        return install_existing_pack_dir(parent, avatars_root);
+        return install_existing_pack_dir(parent, avatars_root, options);
     }
 
-    import_portrait_image(source, avatars_root)
+    import_portrait_image(source, avatars_root, options)
 }
 
 fn install_existing_pack_dir(
     source_dir: &Path,
     avatars_root: &Path,
+    options: ImportAvatarOptions<'_>,
 ) -> anyhow::Result<RigPackSummary> {
     let loaded = LoadedRig::load_from_dir(source_dir)?;
-    let slug = unique_pack_slug(avatars_root, &loaded.manifest.id);
+    let slug_seed = options.id.unwrap_or(&loaded.manifest.id);
+    let slug = unique_pack_slug(avatars_root, slug_seed);
     let dest_dir = avatars_root.join(&slug);
     let parts_dir = dest_dir.join("parts");
     std::fs::create_dir_all(&parts_dir)?;
 
     let mut manifest = loaded.manifest;
     manifest.id = slug.clone();
+    if let Some(name) = options.name.map(str::trim).filter(|s| !s.is_empty()) {
+        manifest.name = name.to_string();
+    }
+    if let Some(name_zh) = options.name_zh.map(str::trim).filter(|s| !s.is_empty()) {
+        manifest.name_zh = Some(name_zh.to_string());
+    }
     for spec in &manifest.parts {
         let src_file = source_dir.join(&spec.src);
         let dst_file = dest_dir.join(&spec.src);
@@ -99,7 +187,11 @@ fn install_existing_pack_dir(
     })
 }
 
-fn import_portrait_image(source: &Path, avatars_root: &Path) -> anyhow::Result<RigPackSummary> {
+fn import_portrait_image(
+    source: &Path,
+    avatars_root: &Path,
+    options: ImportAvatarOptions<'_>,
+) -> anyhow::Result<RigPackSummary> {
     let raw = image::open(source)
         .with_context(|| format!("Opening avatar image {}", source.display()))?
         .to_rgba8();
@@ -110,7 +202,20 @@ fn import_portrait_image(source: &Path, avatars_root: &Path) -> anyhow::Result<R
         raw.height()
     );
 
-    let (master_raw, expr_raw) = split_expression_sheet(&raw);
+    let (master_raw, expr_raw) = if let Some(expr_path) = options.expr_image {
+        let expr_img = image::open(expr_path)
+            .with_context(|| format!("Opening expression image {}", expr_path.display()))?
+            .to_rgba8();
+        ensure!(
+            expr_img.width() >= 128 && expr_img.height() >= 128,
+            "Expression image is too small ({}x{})",
+            expr_img.width(),
+            expr_img.height()
+        );
+        (raw, Some(expr_img))
+    } else {
+        split_expression_sheet(&raw)
+    };
     let master_canvas = place_on_square_canvas(&master_raw, CANVAS, 0.03);
     let master = remove_uniform_backdrop(&master_canvas);
     let backdrop = estimate_backdrop(&master);
@@ -153,8 +258,19 @@ fn import_portrait_image(source: &Path, avatars_root: &Path) -> anyhow::Result<R
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Custom Avatar");
-    let display_name = prettify_name(stem);
-    let slug = unique_pack_slug(avatars_root, stem);
+    let display_name = options
+        .name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| prettify_name(stem));
+    let name_zh = options
+        .name_zh
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let slug_seed = options.id.unwrap_or(&display_name);
+    let slug = unique_pack_slug(avatars_root, slug_seed);
     let dest_dir = avatars_root.join(&slug);
     let parts_dir = dest_dir.join("parts");
     std::fs::create_dir_all(&parts_dir)?;
@@ -221,7 +337,7 @@ fn import_portrait_image(source: &Path, avatars_root: &Path) -> anyhow::Result<R
         schema_version: SCHEMA_VERSION,
         id: slug.clone(),
         name: display_name.clone(),
-        name_zh: None,
+        name_zh: name_zh.clone(),
         canvas: RigCanvas {
             width: CANVAS,
             height: CANVAS,
@@ -277,7 +393,7 @@ fn import_portrait_image(source: &Path, avatars_root: &Path) -> anyhow::Result<R
     Ok(RigPackSummary {
         id: manifest.id,
         name: display_name,
-        name_zh: None,
+        name_zh,
         dir: dest_dir,
     })
 }
@@ -1130,7 +1246,7 @@ mod tests {
 
     #[test]
     fn prompt_templates_are_non_empty() {
-        assert!(ai_avatar_prompt(true).contains("2x1"));
-        assert!(ai_avatar_prompt(false).contains("2x1"));
+        assert!(ai_avatar_prompt(true).contains("avatar import"));
+        assert!(ai_avatar_prompt(false).contains("avatar import"));
     }
 }

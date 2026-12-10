@@ -855,6 +855,16 @@ impl MicLevel {
 
 impl Feeds {
     #[cfg(any(target_os = "macos", windows))]
+    pub fn avatar_state(
+        &self,
+    ) -> (
+        cap_recording::avatar::AvatarKind,
+        Option<std::path::PathBuf>,
+    ) {
+        (self.avatar.kind(), self.avatar.custom_pack())
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
     pub fn set_avatar(&mut self, kind: cap_recording::avatar::AvatarKind, cx: &mut Context<Self>) {
         self.set_avatar_pack(kind, None, cx);
     }

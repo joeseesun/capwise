@@ -61,7 +61,10 @@ fn replace_in_words(
             continue;
         }
         let head = &words[first].text.trim()[..hit.start.saturating_sub(spans[first].start)];
-        let tail_from = hit.end.saturating_sub(spans[last].start).min(words[last].text.trim().len());
+        let tail_from = hit
+            .end
+            .saturating_sub(spans[last].start)
+            .min(words[last].text.trim().len());
         let tail = &words[last].text.trim()[tail_from..];
         let merged = format!("{head}{replacement}{tail}");
         let merged = merged.trim();
@@ -156,7 +159,12 @@ pub fn remember_term(term: &str) {
     let mut terms: Vec<String> = section
         .get("transcriptionHints")
         .and_then(serde_json::Value::as_array)
-        .map(|values| values.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default();
     if terms.iter().any(|known| known == term) {
         return;
@@ -207,8 +215,14 @@ mod tests {
 
     #[test]
     fn english_matches_ignore_case_and_keep_neighbouring_punctuation() {
-        let mut segments = vec![line("Welcome to cap wise, folks", &["Welcome", "to", "cap", "wise,", "folks"])];
-        assert_eq!(replace_in_captions(&mut segments, "Cap wise", "Capwise", None), 1);
+        let mut segments = vec![line(
+            "Welcome to cap wise, folks",
+            &["Welcome", "to", "cap", "wise,", "folks"],
+        )];
+        assert_eq!(
+            replace_in_captions(&mut segments, "Cap wise", "Capwise", None),
+            1
+        );
         assert_eq!(segments[0].text, "Welcome to Capwise, folks");
         assert_eq!(segments[0].words[2].text, "Capwise,");
     }
@@ -228,13 +242,26 @@ mod tests {
                 start: 10.0,
                 end: 12.0,
                 words: vec![
-                    CaptionWord { text: "零".into(), start: 10.0, end: 11.0, hidden: false },
-                    CaptionWord { text: "路".into(), start: 11.0, end: 12.0, hidden: false },
+                    CaptionWord {
+                        text: "零".into(),
+                        start: 10.0,
+                        end: 11.0,
+                        hidden: false,
+                    },
+                    CaptionWord {
+                        text: "路".into(),
+                        start: 11.0,
+                        end: 12.0,
+                        hidden: false,
+                    },
                 ],
                 ..line("零路", &[])
             },
         ];
-        assert_eq!(replace_in_captions(&mut segments, "零路", "灵录", Some(10.0..12.0)), 1);
+        assert_eq!(
+            replace_in_captions(&mut segments, "零路", "灵录", Some(10.0..12.0)),
+            1
+        );
         assert_eq!(segments[0].text, "零路");
         assert_eq!(segments[1].text, "灵录");
     }

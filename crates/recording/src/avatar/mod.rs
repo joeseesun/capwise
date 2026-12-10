@@ -40,7 +40,9 @@ mod views;
 #[cfg(windows)]
 mod win;
 
-pub use importer::{ai_avatar_prompt, import_avatar_from_path};
+pub use importer::{
+    ImportAvatarOptions, ai_avatar_prompt, import_avatar_from_path, import_avatar_with_options,
+};
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{AvatarWorker, RenderJob};
 pub use rig::{RigPackSummary, discover_custom_packs};

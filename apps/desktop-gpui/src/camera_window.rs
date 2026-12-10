@@ -1745,6 +1745,7 @@ enum AvatarMenuEntry {
     CopyPrompt,
     ImportAvatar,
     OpenAvatarsFolder,
+    ManageAvatars,
 }
 
 pub struct CameraWindow {
@@ -2009,6 +2010,49 @@ impl CameraWindow {
             this.queue_position_save(window, cx);
         })
         .detach();
+
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let feeds = Feeds::global(cx);
+            cx.observe_in(&feeds, window, |this: &mut Self, feeds, window, cx| {
+                let (next_kind, next_pack) = feeds.read(cx).avatar_state();
+                if this.avatar != next_kind || this.avatar_pack != next_pack {
+                    this.avatar = next_kind;
+                    this.avatar_pack = next_pack;
+                    if next_kind.uses_illustration() && this.state.shape != CameraShape::Round {
+                        this.mutate_state(window, cx, |state| state.shape = CameraShape::Round);
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        this.convert_rebuilds += 1;
+                        this.blur = None;
+                    }
+                    this.preview.update(cx, |preview, cx| {
+                        #[cfg(target_os = "macos")]
+                        {
+                            preview.latest_frame = None;
+                            if let Some(image) = preview.painted_cutout_frame.take() {
+                                let _ = window.drop_image(image);
+                            }
+                            if let Some(image) = preview.cutout_frame.take() {
+                                let _ = window.drop_image(image);
+                            }
+                        }
+                        #[cfg(windows)]
+                        if let Some(image) = preview.latest_frame.take() {
+                            let _ = window.drop_image(image);
+                        }
+                        if let Some(image) = preview.retained.take() {
+                            let _ = window.drop_image(image);
+                        }
+                        preview.frame_dims = None;
+                        cx.notify();
+                    });
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
 
         let session = crate::session::RecordingSession::global(cx);
         let mut phase = session.read(cx).phase;
@@ -2901,6 +2945,7 @@ impl CameraWindow {
         choices.push(AvatarMenuEntry::CopyPrompt);
         choices.push(AvatarMenuEntry::ImportAvatar);
         choices.push(AvatarMenuEntry::OpenAvatarsFolder);
+        choices.push(AvatarMenuEntry::ManageAvatars);
         choices
     }
 
@@ -2949,6 +2994,9 @@ impl CameraWindow {
                     }
                     AvatarMenuEntry::OpenAvatarsFolder => {
                         (tr::camera::avatar::open_folder().to_string(), false)
+                    }
+                    AvatarMenuEntry::ManageAvatars => {
+                        (tr::camera::avatar::manage_avatars().to_string(), false)
                     }
                 };
                 ui::MenuItem::new(label, active)
@@ -3128,6 +3176,12 @@ impl CameraWindow {
                 let dir = store::avatars_dir();
                 let _ = std::fs::create_dir_all(&dir);
                 crate::library::reveal_path(&dir, cx);
+                cx.notify();
+            }
+            AvatarMenuEntry::ManageAvatars => {
+                cx.defer(|cx| {
+                    crate::app_windows::open_settings(crate::settings_window::Page::Avatars, cx);
+                });
                 cx.notify();
             }
         }

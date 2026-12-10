@@ -247,7 +247,10 @@ fn truncate_chars(text: &str, max: usize) -> String {
 }
 
 fn is_clause_break(c: char) -> bool {
-    matches!(c, '。' | '！' | '？' | '，' | '；' | '.' | '!' | '?' | ',' | ';')
+    matches!(
+        c,
+        '。' | '！' | '？' | '，' | '；' | '.' | '!' | '?' | ',' | ';'
+    )
 }
 
 /// Cuts a sentence at its first clause break, so a long opening line still
@@ -270,8 +273,24 @@ fn meaningful(clause: &str) -> bool {
 
 /// Spoken fillers a title should not start with.
 const OPENERS: &[&str] = &[
-    "大家好", "哈喽", "嗨", "那么", "今天", "我们", "嗯", "呃", "啊", "好的", "OK", "ok",
-    "Hi", "Hello", "Hey", "So", "Okay", "Today",
+    "大家好",
+    "哈喽",
+    "嗨",
+    "那么",
+    "今天",
+    "我们",
+    "嗯",
+    "呃",
+    "啊",
+    "好的",
+    "OK",
+    "ok",
+    "Hi",
+    "Hello",
+    "Hey",
+    "So",
+    "Okay",
+    "Today",
 ];
 
 fn strip_opener(text: &str) -> &str {
@@ -280,7 +299,9 @@ fn strip_opener(text: &str) -> &str {
         let before = text;
         for opener in OPENERS {
             if let Some(rest) = text.strip_prefix(opener) {
-                text = rest.trim_start_matches([',', '，', ' ', '、', '!', '！']).trim();
+                text = rest
+                    .trim_start_matches([',', '，', ' ', '、', '!', '！'])
+                    .trim();
             }
         }
         if text == before {
@@ -293,19 +314,42 @@ fn strip_opener(text: &str) -> &str {
 const MOOD_HINTS: &[(Mood, &[&str])] = &[
     (
         Mood::Upbeat,
-        &["发布", "上线", "新功能", "惊喜", "太棒", "launch", "release", "new feature", "excited"],
+        &[
+            "发布",
+            "上线",
+            "新功能",
+            "惊喜",
+            "太棒",
+            "launch",
+            "release",
+            "new feature",
+            "excited",
+        ],
     ),
     (
         Mood::Cinematic,
-        &["评测", "揭秘", "震撼", "对比", "review", "reveal", "versus", "trailer"],
+        &[
+            "评测", "揭秘", "震撼", "对比", "review", "reveal", "versus", "trailer",
+        ],
     ),
     (
         Mood::Warm,
-        &["感谢", "谢谢", "分享", "故事", "生活", "thank", "story", "personal"],
+        &[
+            "感谢", "谢谢", "分享", "故事", "生活", "thank", "story", "personal",
+        ],
     ),
     (
         Mood::Calm,
-        &["思考", "反思", "理解", "原理", "为什么", "think", "reflect", "why"],
+        &[
+            "思考",
+            "反思",
+            "理解",
+            "原理",
+            "为什么",
+            "think",
+            "reflect",
+            "why",
+        ],
     ),
     (
         Mood::Lofi,
@@ -373,7 +417,11 @@ pub(crate) fn heuristic_plan(lines: &[Line]) -> PublishPlan {
         .map(strip_opener)
         .find(|clause| meaningful(clause))
         .unwrap_or_default();
-    let fallback_title = if chinese { "录屏分享" } else { "Screen recording" };
+    let fallback_title = if chinese {
+        "录屏分享"
+    } else {
+        "Screen recording"
+    };
     let title = if opening.is_empty() {
         fallback_title.to_string()
     } else {
@@ -483,7 +531,10 @@ fn transcript_message(lines: &[Line]) -> String {
             break;
         }
         budget -= cost;
-        rows.push(serde_json::json!([(line.start * 10.).round() / 10., line.text]));
+        rows.push(serde_json::json!([
+            (line.start * 10.).round() / 10.,
+            line.text
+        ]));
     }
     serde_json::Value::Array(rows).to_string()
 }
@@ -501,7 +552,11 @@ fn text(value: Option<&serde_json::Value>, max: usize) -> Option<String> {
 
 fn tags(value: Option<&serde_json::Value>) -> Vec<String> {
     let mut tags: Vec<String> = Vec::new();
-    for tag in value.and_then(|value| value.as_array()).into_iter().flatten() {
+    for tag in value
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten()
+    {
         let Some(tag) = tag.as_str() else { continue };
         let tag = truncate_chars(tag.trim().trim_start_matches('#'), TAG_MAX);
         if !tag.is_empty() && !tags.iter().any(|seen| seen.eq_ignore_ascii_case(&tag)) {
@@ -652,7 +707,10 @@ mod tests {
 
     #[test]
     fn heuristic_plan_handles_english_and_an_empty_transcript() {
-        let plan = heuristic_plan(&[line(0., "Hey everyone. So this is the new release of Capwise.")]);
+        let plan = heuristic_plan(&[line(
+            0.,
+            "Hey everyone. So this is the new release of Capwise.",
+        )]);
         assert_eq!(plan.language, "en");
         assert_eq!(plan.title, "this is the new release of Capwise");
         assert_eq!(plan.mood, Mood::Upbeat);
@@ -669,7 +727,11 @@ mod tests {
         let plan = heuristic_plan(&lines);
         assert!(plan.chapters.len() >= 3);
         assert_eq!(plan.chapters[0].start, 0.);
-        assert!(plan.chapters.windows(2).all(|pair| pair[0].start < pair[1].start));
+        assert!(
+            plan.chapters
+                .windows(2)
+                .all(|pair| pair[0].start < pair[1].start)
+        );
         assert!(plan.platforms.youtube.description.contains("00:00 "));
     }
 
@@ -687,7 +749,10 @@ mod tests {
         assert_eq!(plan.mood, Mood::Upbeat);
         assert_eq!(plan.chapters.len(), 3);
         assert_eq!(plan.chapters[0].start, 0.);
-        assert_eq!(plan.platforms.bilibili.tags, vec!["灵录", "录屏", "效率工具"]);
+        assert_eq!(
+            plan.platforms.bilibili.tags,
+            vec!["灵录", "录屏", "效率工具"]
+        );
         assert_eq!(plan.platforms.youtube.title, base.platforms.youtube.title);
         assert_eq!(plan.platforms.douyin.description, "录完就能发 #灵录");
         assert!(parse_reply("no json here", &base, 200.).is_none());
@@ -695,17 +760,32 @@ mod tests {
 
     #[test]
     fn truncation_keeps_whole_words_in_spaced_languages() {
-        assert_eq!(truncate_chars("record once and export everywhere", 20), "record once and");
-        assert_eq!(truncate_chars("录完就能发再也不用剪辑软件了", 5), "录完就能发");
+        assert_eq!(
+            truncate_chars("record once and export everywhere", 20),
+            "record once and"
+        );
+        assert_eq!(
+            truncate_chars("录完就能发再也不用剪辑软件了", 5),
+            "录完就能发"
+        );
         assert_eq!(truncate_chars("short", 20), "short");
     }
 
     #[test]
     fn chapter_lines_use_platform_timestamps() {
         let text = chapter_lines(&[
-            Chapter { start: 0., title: "开场".into() },
-            Chapter { start: 95.4, title: "演示".into() },
-            Chapter { start: 3725., title: "总结".into() },
+            Chapter {
+                start: 0.,
+                title: "开场".into(),
+            },
+            Chapter {
+                start: 95.4,
+                title: "演示".into(),
+            },
+            Chapter {
+                start: 3725.,
+                title: "总结".into(),
+            },
         ]);
         assert_eq!(text, "00:00 开场\n01:35 演示\n1:02:05 总结");
     }

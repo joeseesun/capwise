@@ -121,9 +121,8 @@ pub(crate) fn add(source: &Path, name: &str) -> Result<LibraryItem, String> {
 }
 
 fn add_in(root: &Path, source: &Path, name: &str) -> Result<LibraryItem, String> {
-    let kind = kind_for(source).ok_or_else(|| {
-        crate::i18n::tr::editor::assets::library_unsupported().to_string()
-    })?;
+    let kind = kind_for(source)
+        .ok_or_else(|| crate::i18n::tr::editor::assets::library_unsupported().to_string())?;
     let metadata = std::fs::metadata(source).map_err(|error| error.to_string())?;
     if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
         return Err(crate::i18n::tr::editor::assets::library_unsupported().to_string());

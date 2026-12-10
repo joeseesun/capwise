@@ -5,6 +5,7 @@ mod agents;
 mod analytics;
 mod atomic;
 mod automation;
+mod avatar;
 mod caps;
 mod captions;
 mod confirmation;
@@ -247,6 +248,8 @@ enum Commands {
     Guide(FormatArgs),
     /// List automation rules shared with Cap Desktop
     Automations(AutomationsArgs),
+    /// Build, install, list, and activate 2.5D virtual avatars
+    Avatar(avatar::AvatarArgs),
     /// Generate shell completion scripts
     Completions(CompletionsArgs),
 }
@@ -682,6 +685,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 finish_json(format, automation::list(format))
             }
         },
+        Commands::Avatar(args) => args.run(json),
         Commands::Completions(args) => {
             args.run();
             Ok(())

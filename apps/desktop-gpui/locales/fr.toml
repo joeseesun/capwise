@@ -95,6 +95,7 @@ screenshot = "Capture d'écran"
 studio = "Studio"
 
 [settings.nav]
+avatars = "Avatars"
 automations = "Automatisations"
 changelog = "Nouveautés"
 cli = "CLI"
@@ -4112,6 +4113,25 @@ importing = "Création de l'avatar 2.5D…"
 imported = "Avatar installé :"
 import_failed = "Impossible d'importer l'avatar"
 import_dialog_prompt = "Choisissez une image d'avatar IA (planche 2x1 ou portrait) ou un dossier de pack"
+manage_avatars = "Gérer les avatars…"
+
+[settings.avatars]
+studio_title = "Créer avec l'IA"
+studio_description = "Copiez le prompt dans Gemini, GPT ou Midjourney pour générer une planche 2×1 (ou un portrait de face), puis importez l'image pour créer un avatar 2.5D local."
+show_prompt = "Aperçu du prompt"
+hide_prompt = "Masquer le prompt"
+custom_title = "Mes avatars"
+custom_description = "Packs d'avatars 2.5D installés sur ce Mac."
+custom_empty = "Aucun avatar personnalisé pour le moment. Copiez le prompt ci-dessus puis importez l'image ici."
+builtin_title = "Avatars intégrés"
+builtin_description = "Basculez à tout moment entre la caméra et les avatars 2.5D intégrés."
+active = "Actif"
+use_avatar = "Utiliser"
+delete = "Supprimer"
+confirm_delete = "Confirmer la suppression"
+cancel = "Annuler"
+deleted = "Avatar supprimé :"
+delete_failed = "Impossible de supprimer l'avatar"
 
 [editor.cover_templates]
 canvas_hint = "Glissez pour déplacer · Double-cliquez sur le texte pour le modifier"

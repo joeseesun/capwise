@@ -95,6 +95,7 @@ screenshot = "स्क्रीनशॉट"
 studio = "Studio"
 
 [settings.nav]
+avatars = "अवतार"
 automations = "ऑटोमेशन"
 changelog = "चेंजलॉग"
 cli = "CLI"
@@ -4112,6 +4113,25 @@ importing = "2.5D अवतार तैयार हो रहा है…"
 imported = "अवतार इंस्टॉल हुआ:"
 import_failed = "अवतार आयात नहीं हो सका"
 import_dialog_prompt = "AI अवतार छवि (2x1 शीट या पोर्ट्रेट) या पैक फ़ोल्डर चुनें"
+manage_avatars = "अवतार प्रबंधित करें…"
+
+[settings.avatars]
+studio_title = "AI से बनाएं"
+studio_description = "2×1 एक्सप्रेशन शीट (या फ्रंट पोर्ट्रेट) बनाने के लिए प्रॉम्प्ट को Gemini, GPT या Midjourney में कॉपी करें, फिर स्थानीय 2.5D अवतार बनाने के लिए यहाँ आयात करें।"
+show_prompt = "प्रॉम्प्ट देखें"
+hide_prompt = "प्रॉम्प्ट छिपाएं"
+custom_title = "मेरे कस्टम अवतार"
+custom_description = "इस Mac पर इंस्टॉल किए गए 2.5D अवतार पैक।"
+custom_empty = "अभी कोई कस्टम अवतार नहीं है। ऊपर से AI प्रॉम्प्ट कॉपी करें और बनाई गई छवि यहाँ आयात करें।"
+builtin_title = "अंतर्निहित अवतार"
+builtin_description = "किसी भी समय लाइव कैमरा और अंतर्निहित 2.5D अवतार के बीच स्विच करें।"
+active = "सक्रिय"
+use_avatar = "उपयोग करें"
+delete = "हटाएं"
+confirm_delete = "हटाने की पुष्टि करें"
+cancel = "रद्द करें"
+deleted = "अवतार हटाया गया:"
+delete_failed = "अवतार हटाया नहीं जा सका"
 
 [editor.cover_templates]
 canvas_hint = "खिसकाने के लिए खींचें · टेक्स्ट बदलने के लिए डबल-क्लिक करें"
