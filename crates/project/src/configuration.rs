@@ -37,6 +37,42 @@ pub enum AspectRatio {
 
 pub type Color = [u16; 3];
 
+/// The named edge of an export preset. `720p` means the short edge is 720.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportResolutionPreset {
+    P720,
+    P1080,
+    P4k,
+}
+
+impl ExportResolutionPreset {
+    fn short_edge(self) -> u32 {
+        match self {
+            Self::P720 => 720,
+            Self::P1080 => 1080,
+            Self::P4k => 2160,
+        }
+    }
+}
+
+/// The `resolution_base` box for a preset. The named number is the short edge,
+/// so a portrait project is no longer fitted inside a landscape box. A project
+/// with no aspect keeps the landscape box the presets used before.
+pub fn export_resolution_base(
+    preset: ExportResolutionPreset,
+    project: &ProjectConfiguration,
+) -> (u32, u32) {
+    let short_edge = preset.short_edge();
+    let long_edge = short_edge * 16 / 9;
+    match project.aspect_ratio {
+        Some(AspectRatio::Vertical) => (short_edge, long_edge),
+        Some(AspectRatio::Tall) => (short_edge, short_edge * 4 / 3),
+        Some(AspectRatio::Square) => (short_edge, short_edge),
+        Some(AspectRatio::Classic) => (short_edge * 4 / 3, short_edge),
+        Some(AspectRatio::Wide) | None => (long_edge, short_edge),
+    }
+}
+
 #[derive(Type, Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum BackgroundSource {
@@ -4259,6 +4295,26 @@ mod notch_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn export_preset_keeps_the_named_short_edge() {
+        let sized = |aspect| {
+            super::export_resolution_base(
+                super::ExportResolutionPreset::P1080,
+                &super::ProjectConfiguration {
+                    aspect_ratio: aspect,
+                    ..super::ProjectConfiguration::default()
+                },
+            )
+        };
+
+        assert_eq!(sized(Some(super::AspectRatio::Vertical)), (1080, 1920));
+        assert_eq!(sized(Some(super::AspectRatio::Tall)), (1080, 1440));
+        assert_eq!(sized(Some(super::AspectRatio::Square)), (1080, 1080));
+        assert_eq!(sized(Some(super::AspectRatio::Classic)), (1440, 1080));
+        assert_eq!(sized(Some(super::AspectRatio::Wide)), (1920, 1080));
+        assert_eq!(sized(None), (1920, 1080));
+    }
+
     #[test]
     fn split_camera_framing_retains_old_projects_and_increases_visible_source() {
         let old: super::SplitLayout = serde_json::from_str("{}").unwrap();
