@@ -1611,6 +1611,12 @@ pub struct TeleprompterState {
     pub compact: bool,
 }
 
+/// The opacity slider's range, in percent. The floor is the clamp inside
+/// `platform::set_window_alpha` (0.45): below it the words being read
+/// disappear into whatever sits behind the window.
+pub const TELEPROMPTER_OPACITY_MIN: u32 = 45;
+pub const TELEPROMPTER_OPACITY_MAX: u32 = 100;
+
 /// The reading line's allowed range and default, as fractions of the script
 /// area's height.
 pub const TELEPROMPTER_READING_LINE: (f32, f32, f32) = (0.12, 0.62, 0.3);
@@ -1663,7 +1669,8 @@ impl TeleprompterState {
                 map,
                 Self::WINDOW_OPACITY_PERCENT,
                 defaults.window_opacity_percent,
-            ),
+            )
+            .clamp(TELEPROMPTER_OPACITY_MIN, TELEPROMPTER_OPACITY_MAX),
             reading_line: opt_f32_at(map, Self::READING_LINE)
                 .filter(|value| value.is_finite())
                 .map_or(defaults.reading_line, |value| {
@@ -3539,6 +3546,41 @@ mod tests {
             loaded.value_for(TeleprompterState::CHARS_PER_LINE),
             serde_json::json!(28.)
         );
+    }
+
+    #[test]
+    fn teleprompter_opacity_defaults_and_clamps_to_the_slider_range() {
+        let map = Map::new();
+        assert_eq!(TeleprompterState::from_section(&map).window_opacity_percent, 92);
+
+        // A value a newer build stored past the range comes back clamped, so
+        // the slider and the window never disagree about it.
+        let mut map = Map::new();
+        map.insert(
+            TeleprompterState::WINDOW_OPACITY_PERCENT.into(),
+            serde_json::json!(10),
+        );
+        let loaded = TeleprompterState::from_section(&map);
+        assert_eq!(loaded.window_opacity_percent, TELEPROMPTER_OPACITY_MIN);
+        assert_eq!(
+            loaded.value_for(TeleprompterState::WINDOW_OPACITY_PERCENT),
+            serde_json::json!(TELEPROMPTER_OPACITY_MIN)
+        );
+
+        map.insert(
+            TeleprompterState::WINDOW_OPACITY_PERCENT.into(),
+            serde_json::json!(140),
+        );
+        assert_eq!(
+            TeleprompterState::from_section(&map).window_opacity_percent,
+            TELEPROMPTER_OPACITY_MAX
+        );
+
+        map.insert(
+            TeleprompterState::WINDOW_OPACITY_PERCENT.into(),
+            serde_json::json!(70),
+        );
+        assert_eq!(TeleprompterState::from_section(&map).window_opacity_percent, 70);
     }
 
     #[test]

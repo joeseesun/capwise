@@ -2070,6 +2070,7 @@ impl Render for SettingsWindow {
             // the drag layer the zoom slider needs while the button is held.
             .children(self.render_menu(cx))
             .children(self.render_slider_drag_layer(cx))
+            .children(self.render_prompter_opacity_drag(cx))
     }
 }
 

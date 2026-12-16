@@ -2052,6 +2052,34 @@ fn refresh_launcher_teleprompter(cx: &mut App) {
     });
 }
 
+/// The opacity slider moved. The stored state updates inside the view; the
+/// native alpha is applied on the next turn, because changing it re-enters
+/// gpui's window callbacks and so cannot run while the view is borrowed.
+pub(crate) fn apply_teleprompter_opacity(opacity: u32, cx: &mut App) {
+    let Some(handle) = cx.global::<AppWindows>().teleprompter else {
+        return;
+    };
+    let _ = handle.update(cx, |view, window, cx| {
+        view.apply_window_opacity(opacity);
+        cx.notify();
+        window.refresh();
+    });
+    cx.defer(move |cx| {
+        let Some(handle) = cx.try_global::<AppWindows>().and_then(|windows| windows.teleprompter)
+        else {
+            return;
+        };
+        let applied = handle
+            .update(cx, |view, window, _| {
+                (platform::native_window(window), view.window_alpha())
+            })
+            .ok();
+        if let Some((Some(native), alpha)) = applied {
+            platform::set_window_alpha(&native, alpha);
+        }
+    });
+}
+
 pub(crate) fn apply_teleprompter_speed(speed: u32, cx: &mut App) {
     if let Some(handle) = cx.global::<AppWindows>().teleprompter {
         let _ = handle.update(cx, |view, window, cx| {
