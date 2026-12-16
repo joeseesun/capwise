@@ -1,6 +1,7 @@
 //! [INPUT]: 捕获设备、媒体时间戳和封装器。
 //! [OUTPUT]: 录制管线及通过录制门控的音频帧。
-//! [POS]: 将屏幕、镜头和麦克风数据写入媒体文件。
+//! [POS]: 将屏幕、镜头和麦克风数据写入媒体文件。单个音频源的停止超过
+//! AUDIO_SOURCE_STOP_TIMEOUT 后放弃等待，让文件照常收尾。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 
 use super::start_gate::{AudioAdmission, RecordingStartGate};
@@ -4127,13 +4128,28 @@ async fn stop_audio_sources(
     sources: &mut [ErasedAudioSource],
     required_scope: Option<&PipelineBuildScope>,
 ) {
+    use cap_utils::recording_stop::stop_audio_source;
+
     for source in sources {
-        let result = (source.stop_fn)(source.inner.as_mut()).await;
+        // One device that never finishes tearing down (a microphone that
+        // stopped delivering samples, or a backend call that blocks) must not
+        // hold the recording open: past the deadline the pipeline finalizes
+        // with the audio it already has.
+        let result = match stop_audio_source((source.stop_fn)(source.inner.as_mut())).await {
+            Ok(result) => result.map_err(|error| error.to_string()),
+            Err(_abandoned) => {
+                warn!("Audio source did not stop within the stop deadline");
+                // Dropping the source with its cleanup scope still set would
+                // run the stop that just hung a second time, as scope cleanup.
+                source.cleanup_scope = None;
+                Err("Audio source did not stop within the stop deadline".to_string())
+            }
+        };
         let cleanup_scope = source.cleanup_scope.take();
         if let Err(error) = result
             && let Some(scope) = cleanup_scope.as_ref().or(required_scope)
         {
-            scope.record_cleanup_error(error.to_string());
+            scope.record_cleanup_error(error);
         }
     }
 }
@@ -11785,6 +11801,7 @@ mod build_scope_tests {
         VideoStartPending,
         #[cfg(windows)]
         VideoStop,
+        AudioStopHangs,
         None,
     }
 
@@ -11929,6 +11946,9 @@ mod build_scope_tests {
         async fn stop(&mut self) -> anyhow::Result<()> {
             self.probe.stopped.fetch_add(1, Ordering::AcqRel);
             drop(self.sender.take());
+            if self.probe.stage == FailureStage::AudioStopHangs {
+                std::future::pending::<()>().await;
+            }
             Ok(())
         }
     }
@@ -12068,6 +12088,36 @@ mod build_scope_tests {
         };
         assert!(format!("{error:#}").contains("video stop fault"));
         assert_eq!(probe.alive.load(Ordering::Acquire), 0);
+    }
+
+    #[tokio::test]
+    async fn hanging_audio_source_stop_does_not_block_pipeline_stop() {
+        let scope = PipelineBuildScope::new();
+        let probe = Probe::new(FailureStage::AudioStopHangs, &scope);
+        let directory = tempfile::tempdir().unwrap();
+        let pipeline = finish_pipeline_startup(
+            &scope,
+            OutputPipeline::builder(directory.path().join("hanging-mic.mp4"))
+                .with_video::<Video>(probe.clone())
+                .with_audio_source::<Audio>(probe.clone())
+                .build::<Encoder>(probe.clone()),
+        )
+        .await
+        .unwrap();
+
+        probe.cancel.cancel();
+        let started = Instant::now();
+        let outcome = tokio::time::timeout(Duration::from_secs(8), pipeline.stop())
+            .await
+            .expect("a source that never stops must not hold the pipeline past the stop deadline");
+        assert!(
+            started.elapsed() < Duration::from_secs(6),
+            "pipeline stop waited {:?} for one hanging audio source",
+            started.elapsed()
+        );
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(probe.stopped.load(Ordering::Acquire), 1);
+        assert_eq!(probe.finished.load(Ordering::Acquire), 1);
     }
 
     #[tokio::test]
