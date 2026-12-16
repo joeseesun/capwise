@@ -1772,6 +1772,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "cap-teleprompter-pace"
+version = "0.1.0"
+
+[[package]]
 name = "cap-test"
 version = "0.1.0"
 dependencies = [
