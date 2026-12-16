@@ -380,6 +380,17 @@ pub static PROVIDERS: &[LlmProvider] = &[
         None,
         &[],
     ),
+    // An OpenAI-compatible gateway the catalogue does not know. Its address
+    // is blank on purpose, so the settings editor shows the address field
+    // first instead of folding it away.
+    openai(
+        "custom",
+        tr::ai::llm::custom,
+        Group::Relay,
+        "",
+        None,
+        &[],
+    ),
 ];
 
 pub fn provider(id: &str) -> Option<&'static LlmProvider> {
@@ -941,31 +952,22 @@ fn effective_key<'a>(provider: &LlmProvider, key: &'a str) -> &'a str {
 /// Fills in the request path people leave off when they paste a base URL:
 /// `https://host/v1` becomes `https://host/v1/chat/completions`.
 pub fn normalize_address(id: &str, address: &str) -> String {
-    let address = address.trim();
     let Some(provider) = provider(id) else {
-        return address.to_string();
+        return address.trim().to_string();
     };
-    if provider.group == Group::Account {
-        return address.to_string();
-    }
-    let Ok(mut url) = reqwest::Url::parse(address) else {
-        return address.to_string();
+    let kind = if provider.group == Group::Account {
+        cap_utils::llm_endpoint::EndpointKind::Account
+    } else {
+        cap_utils::llm_endpoint::EndpointKind::Service {
+            protocol: match provider.protocol {
+                Protocol::OpenAi => cap_utils::llm_endpoint::ChatProtocol::OpenAi,
+                Protocol::Anthropic => cap_utils::llm_endpoint::ChatProtocol::Anthropic,
+                Protocol::Ollama => cap_utils::llm_endpoint::ChatProtocol::Ollama,
+                Protocol::Gemini => cap_utils::llm_endpoint::ChatProtocol::Other,
+            },
+        }
     };
-    let path = url.path().trim_end_matches('/').to_string();
-    let versioned = path.rsplit('/').next().is_some_and(|last| {
-        last.len() > 1
-            && last.starts_with('v')
-            && last[1..].bytes().all(|byte| byte.is_ascii_digit())
-    });
-    let next = match provider.protocol {
-        Protocol::OpenAi if versioned => format!("{path}/chat/completions"),
-        Protocol::Anthropic if path.is_empty() => "/v1/messages".to_string(),
-        Protocol::Anthropic if versioned => format!("{path}/messages"),
-        Protocol::Ollama if path.is_empty() => "/api/chat".to_string(),
-        _ => return address.to_string(),
-    };
-    url.set_path(&next);
-    url.to_string()
+    cap_utils::llm_endpoint::content_model_address(kind, address)
 }
 
 fn reply_text(protocol: Protocol, value: &Value) -> Option<String> {
@@ -1185,6 +1187,37 @@ mod tests {
             "https://relay.example.com/v1/messages"
         );
         assert_eq!(normalize_address("magpie", "not a url"), "not a url");
+        // A custom gateway takes the same pasted base URL as a known relay.
+        assert_eq!(
+            normalize_address("custom", "https://origingateway.com/v1"),
+            "https://origingateway.com/v1/chat/completions"
+        );
+        assert_eq!(
+            normalize_address("custom", "https://origingateway.com/v1/chat/completions"),
+            "https://origingateway.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn a_custom_gateway_is_a_content_model_once_it_is_configured() {
+        use cap_utils::llm_endpoint::{self, ChatProtocol, ContentModelSpec};
+        let custom = provider("custom").expect("custom gateway in the catalogue");
+        assert_eq!(custom.protocol, Protocol::OpenAi);
+        assert!(custom.needs_key());
+        assert!(custom.base_url.is_empty(), "the address is the user's to set");
+        assert_eq!(PROVIDERS.last().map(|provider| provider.id), Some("custom"));
+        // The catalogue entry and the shared readiness check agree, so a
+        // saved custom gateway is what the assistant treats as configured.
+        let spec = ContentModelSpec {
+            id: custom.id,
+            protocol: ChatProtocol::OpenAi,
+            built_in_address: custom.base_url,
+            needs_key: custom.needs_key(),
+        };
+        assert_eq!(spec, llm_endpoint::CUSTOM_GATEWAY);
+        let saved = Some(("https://origingateway.com/v1", "gpt-4o"));
+        assert!(!llm_endpoint::content_model_ready(spec, None, true));
+        assert!(llm_endpoint::content_model_ready(spec, saved, true));
     }
 
     #[test]

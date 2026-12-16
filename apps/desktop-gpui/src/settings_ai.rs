@@ -264,7 +264,7 @@ fn address_shown(built_in: &str, current: &str, advanced_open: bool) -> bool {
 
 /// A gateway people run themselves: where it lives is the first thing to set.
 fn address_always_shown(target: Target) -> bool {
-    target.kind == ModelKind::Llm && target.id == "magpie"
+    target.kind == ModelKind::Llm && matches!(target.id, "magpie" | "custom")
 }
 
 fn account_target(target: Target) -> bool {
@@ -2264,6 +2264,17 @@ mod discovery_tests {
     }
 
     #[test]
+    fn a_custom_gateway_asks_for_its_address_up_front() {
+        assert!(address_always_shown(Target {
+            kind: ModelKind::Llm,
+            id: "custom",
+        }));
+        assert!(!address_always_shown(Target {
+            kind: ModelKind::Llm,
+            id: "openai",
+        }));
+    }
+
     fn the_address_stays_folded_until_it_matters() {
         let built_in = "https://api.example.com/v1";
         assert!(!address_shown(built_in, built_in, false));

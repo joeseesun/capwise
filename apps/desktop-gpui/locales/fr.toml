@@ -3825,6 +3825,7 @@ qwen = "Qwen"
 siliconflow = "SiliconFlow"
 stepfun = "StepFun"
 tokendance = "Tokendance"
+custom = "Personnalisé (compatible OpenAI)"
 zhipu = "Zhipu GLM"
 
 [settings.cover]
