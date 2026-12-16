@@ -534,7 +534,11 @@ fn estimate_cursor_only_size_mb(total_pixels: f64, total_frames: f64) -> f64 {
 }
 
 fn bpp_to_jpeg_quality(bpp: f32) -> u8 {
-    ((bpp - 0.04) / (0.3 - 0.04) * (95.0 - 40.0) + 40.0).clamp(40.0, 95.0) as u8
+    // The export slider now reaches crate::mp4::BPP_MAX, so the preview keeps
+    // getting sharper past the old 0.3 ceiling instead of flattening there.
+    ((bpp - crate::mp4::BPP_MIN) / (crate::mp4::BPP_MAX - crate::mp4::BPP_MIN) * (95.0 - 40.0)
+        + 40.0)
+        .clamp(40.0, 95.0) as u8
 }
 
 fn encode_preview_jpeg(frame: &RenderedFrame, quality: u8) -> Result<Vec<u8>, ExportError> {
@@ -631,6 +635,16 @@ fn encode_still_png(frame: &RenderedFrame) -> Result<StillImage, ExportError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_quality_keeps_rising_up_to_the_slider_ceiling() {
+        let low = bpp_to_jpeg_quality(0.5);
+        let mid = bpp_to_jpeg_quality(1.0);
+        let top = bpp_to_jpeg_quality(crate::mp4::BPP_MAX);
+        assert!(low < mid && mid < top, "{low} < {mid} < {top}");
+        assert_eq!(top, 95);
+        assert_eq!(bpp_to_jpeg_quality(crate::mp4::BPP_MIN), 40);
+    }
 
     fn frame(width: u32, height: u32, stride: usize, mut state: u64) -> RenderedFrame {
         let mut data = vec![0xa5; stride * height as usize];

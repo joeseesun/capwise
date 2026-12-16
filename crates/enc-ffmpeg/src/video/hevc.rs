@@ -524,9 +524,5 @@ fn get_codec_and_options(
 }
 
 fn get_bitrate(width: u32, height: u32, frame_rate: f32, bpp: f32) -> usize {
-    let frame_rate_multiplier = ((frame_rate as f64 - 30.0).max(0.0) * 0.6) + 30.0;
-    let area = (width as f64) * (height as f64);
-    let pixels_per_second = area * frame_rate_multiplier;
-
-    (pixels_per_second * bpp as f64) as usize
+    cap_utils::video_bitrate(width, height, frame_rate, bpp)
 }

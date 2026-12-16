@@ -182,8 +182,7 @@ fn gpu_mem() -> [u64; 3] {
 /// Same bitrate model as `cap_enc_ffmpeg::h264::get_bitrate`, so a chunked
 /// export spends exactly the bits a desktop export would.
 fn bitrate(width: u32, height: u32, fps: f32, bpp: f32) -> usize {
-    let frame_rate_multiplier = ((fps as f64 - 30.0).max(0.0) * 0.6) + 30.0;
-    (width as f64 * height as f64 * frame_rate_multiplier * bpp as f64) as usize
+    cap_utils::video_bitrate(width, height, fps, bpp)
 }
 
 pub async fn render(request: VideoRequest) -> Result<VideoResult> {

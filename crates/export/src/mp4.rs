@@ -148,6 +148,15 @@ pub enum ExportCompression {
     Potato,
 }
 
+/// Lowest bits per pixel the export slider offers.
+pub const BPP_MIN: f32 = 0.02;
+/// Highest bits per pixel the export slider offers.
+///
+/// 2.0 is about 55 Mbit/s at 720p30, four times the old 0.5 ceiling that
+/// produced blurry 720p exports, and about 796 Mbit/s at 4K60, which stays
+/// under the 1 Gbit/s bitrate ceiling in [`cap_utils::video_bitrate`].
+pub const BPP_MAX: f32 = 2.0;
+
 impl ExportCompression {
     pub fn bits_per_pixel(&self) -> f32 {
         match self {
@@ -1795,6 +1804,20 @@ async fn export_render_to_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slider_ceiling_sits_above_every_preset() {
+        assert_eq!(BPP_MAX, 2.0);
+        for preset in [
+            ExportCompression::Maximum,
+            ExportCompression::Social,
+            ExportCompression::Web,
+            ExportCompression::Potato,
+        ] {
+            assert!(preset.bits_per_pixel() > BPP_MIN);
+            assert!(preset.bits_per_pixel() < BPP_MAX);
+        }
+    }
 
     #[test]
     fn hardware_encoder_errors_restart_on_software() {

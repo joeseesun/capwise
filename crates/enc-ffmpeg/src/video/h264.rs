@@ -1982,17 +1982,10 @@ fn verify_neutral_gray(frame: &frame::Video) -> Result<(), String> {
 }
 
 fn get_bitrate(width: u32, height: u32, frame_rate: f32, bpp: f32) -> usize {
-    // higher frame rates don't really need double the bitrate lets be real
-    let frame_rate_multiplier = ((frame_rate as f64 - 30.0).max(0.0) * 0.6) + 30.0;
-    let area = (width as f64) * (height as f64);
-    let pixels_per_second = area * frame_rate_multiplier;
-
-    // 1 Gbit/s is far past any real H.264 stream; the cap keeps a hostile
-    // bpp from overflowing the max-bitrate math below.
-    ((pixels_per_second * bpp as f64) as usize).min(MAX_BITRATE)
+    // Higher frame rates don't need double the bitrate, and 1 Gbit/s is far
+    // past any real H.264 stream; `video_bitrate` does both.
+    cap_utils::video_bitrate(width, height, frame_rate, bpp)
 }
-
-const MAX_BITRATE: usize = 1_000_000_000;
 
 #[cfg(test)]
 mod self_test_tests {
