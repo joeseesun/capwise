@@ -577,8 +577,9 @@ fn main() {
         app_windows::init(window_handle, session, cx);
         power::install(cx);
         #[cfg(target_os = "macos")]
-        match platform::install_native_quit_handler() {
-            Ok(requests) => {
+        match cap_utils::native_quit::native_quit_launch(platform::install_native_quit_handler())
+        {
+            cap_utils::native_quit::NativeQuitLaunch::Installed(requests) => {
                 cx.spawn(async move |cx| {
                     while requests.recv_async().await.is_ok() {
                         cx.update(menus::quit);
@@ -586,10 +587,8 @@ fn main() {
                 })
                 .detach();
             }
-            Err(error) => {
+            cap_utils::native_quit::NativeQuitLaunch::Continue(error) => {
                 tracing::error!(%error, "Could not install safe native Quit handling");
-                menus::quit(cx);
-                return;
             }
         }
         #[cfg(target_os = "linux")]
