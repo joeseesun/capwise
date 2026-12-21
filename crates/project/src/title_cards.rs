@@ -36,11 +36,31 @@ pub enum TitleCardImageFit {
     Contain,
 }
 
+fn default_gradient_angle() -> f32 {
+    135.0
+}
+
+fn default_scrim_angle() -> f32 {
+    180.0
+}
+
 #[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", tag = "type")]
 pub enum TitleCardBackground {
     Solid {
         color: String,
+    },
+    Gradient {
+        from: String,
+        to: String,
+        #[serde(default = "default_gradient_angle")]
+        angle: f32,
+        #[serde(default)]
+        noise: f32,
+    },
+    Silk {
+        #[serde(default)]
+        config: crate::AnimatedGradientConfig,
     },
     ProjectImage {
         path: String,
@@ -50,6 +70,10 @@ pub enum TitleCardBackground {
         focus: XY<f64>,
         #[serde(default)]
         dim: f32,
+        #[serde(default)]
+        scrim: f32,
+        #[serde(default = "default_scrim_angle")]
+        scrim_angle: f32,
     },
 }
 
@@ -94,11 +118,12 @@ pub const MAX_COVER_LAYERS: usize = 32;
 #[serde(rename_all = "camelCase")]
 pub struct CoverLayer {
     pub id: String,
-    /// Centre and size normalised to the card; text fills its box.
     pub pose: LayerPose,
     pub kind: CoverLayerKind,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub locked: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_crop: Option<[f32; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,6 +132,24 @@ pub struct CoverLayer {
     pub stroke_width: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub band_opacity: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<TextAlign>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<f32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub letter_spacing: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_height: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_style: Option<TextBackgroundStyle>,
 }
 
 #[derive(Type, Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -278,10 +321,20 @@ impl CoverLayer {
             pose,
             kind,
             locked: false,
+            hidden: false,
             image_crop: None,
             font_size: None,
             stroke_width: None,
             band_opacity: None,
+            align: None,
+            font_weight: None,
+            italic: false,
+            letter_spacing: None,
+            line_height: None,
+            shadow: None,
+            glow: None,
+            gradient_color: None,
+            background_style: None,
         }
     }
 
@@ -304,6 +357,22 @@ impl CoverLayer {
             && self.band_opacity.is_none_or(|opacity| {
                 self.kind.text_style().is_some() && (0.0..=1.0).contains(&opacity)
             })
+            && self
+                .font_weight
+                .is_none_or(|weight| weight.is_finite() && (100.0..=900.0).contains(&weight))
+            && self
+                .letter_spacing
+                .is_none_or(|spacing| spacing.is_finite() && (-8.0..=32.0).contains(&spacing))
+            && self
+                .line_height
+                .is_none_or(|height| height.is_finite() && (0.9..=2.0).contains(&height))
+            && self
+                .shadow
+                .is_none_or(|shadow| shadow.is_finite() && (0.0..=1.0).contains(&shadow))
+            && self
+                .glow
+                .is_none_or(|glow| glow.is_finite() && (0.0..=1.0).contains(&glow))
+            && self.gradient_color.as_deref().is_none_or(valid_color)
             && self.image_crop.is_none_or(|[x, y, width, height]| {
                 matches!(self.kind, CoverLayerKind::Image { .. })
                     && (0.0..=1.0).contains(&x)
@@ -428,8 +497,31 @@ impl TitleCard {
                     return Err(TitleCardError::InvalidMetadata("background color"));
                 }
             }
+            TitleCardBackground::Gradient {
+                from,
+                to,
+                angle,
+                noise,
+            } => {
+                if !valid_color(from) || !valid_color(to) {
+                    return Err(TitleCardError::InvalidMetadata("background color"));
+                }
+                if !angle.is_finite()
+                    || !(0.0..=360.0).contains(angle)
+                    || !noise.is_finite()
+                    || !(0.0..=100.0).contains(noise)
+                {
+                    return Err(TitleCardError::InvalidMetadata("background gradient"));
+                }
+            }
+            TitleCardBackground::Silk { .. } => {}
             TitleCardBackground::ProjectImage {
-                path, focus, dim, ..
+                path,
+                focus,
+                dim,
+                scrim,
+                scrim_angle,
+                ..
             } => {
                 if !valid_project_path(path) {
                     return Err(TitleCardError::InvalidMetadata("background path"));
@@ -440,6 +532,10 @@ impl TitleCard {
                     || !(0.0..=1.0).contains(&focus.y)
                     || !dim.is_finite()
                     || !(0.0..=1.0).contains(dim)
+                    || !scrim.is_finite()
+                    || !(0.0..=1.0).contains(scrim)
+                    || !scrim_angle.is_finite()
+                    || !(0.0..=360.0).contains(scrim_angle)
                 {
                     return Err(TitleCardError::InvalidMetadata("background framing"));
                 }

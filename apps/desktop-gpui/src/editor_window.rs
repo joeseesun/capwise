@@ -819,7 +819,7 @@ enum EditorSection {
     Transcript,
 }
 
-struct EditorSectionView {
+pub(crate) struct EditorSectionView {
     editor: WeakEntity<EditorWindow>,
     section: EditorSection,
     _editor_subscription: Subscription,
@@ -1523,7 +1523,7 @@ pub struct EditorWindow {
     header: Entity<EditorSectionView>,
     toolbar: Entity<EditorSectionView>,
     transport_controls: Entity<EditorSectionView>,
-    sidebar_view: Entity<EditorSectionView>,
+    pub(crate) sidebar_view: Entity<EditorSectionView>,
     timeline_view: Entity<EditorSectionView>,
     pub(crate) frame_layout: Option<FrameLayout>,
     /// Kept alive for the window's lifetime: dropping the last `Arc` is what
@@ -1787,6 +1787,7 @@ pub struct EditorWindow {
     notice_seq: u64,
     /// While a shot is being auditioned, the time playback stops itself at.
     play_until: Option<f64>,
+    play_skip: Option<std::ops::Range<f64>>,
     /// The empty 3D lane's "How many shots?" picker, and the pill under the
     /// pointer in it or in the panel's Auto scene row -- which is what the
     /// lane draws its preview ghosts from.
@@ -1814,7 +1815,7 @@ pub struct EditorWindow {
     pub(crate) clips: crate::editor_clips::ClipsState,
     pub(crate) assets: crate::editor_assets::AssetLibraryState,
     pub(crate) transcript: crate::transcript::TranscriptState,
-    transcript_view: Entity<EditorSectionView>,
+    pub(crate) transcript_view: Entity<EditorSectionView>,
 }
 
 struct PresetsMenu {
@@ -2345,6 +2346,12 @@ impl EditorWindow {
             let editor = editor.clone();
             move |cx| EditorSectionView::new(&editor, EditorSection::Sidebar, cx)
         });
+        for input in hex_inputs.values() {
+            let sidebar = sidebar_view.clone();
+            text_events.push(cx.observe(input, move |_, _, cx| {
+                sidebar.update(cx, |_, cx| cx.notify());
+            }));
+        }
         let transcript_view = cx.new({
             let editor = editor.clone();
             move |cx| EditorSectionView::new(&editor, EditorSection::Transcript, cx)
@@ -2509,6 +2516,7 @@ impl EditorWindow {
             notice: None,
             notice_seq: 0,
             play_until: None,
+            play_skip: None,
             camera3d_picker: false,
             camera3d_count_hover: None,
             timeline_height_override: None,
@@ -2550,18 +2558,6 @@ impl EditorWindow {
 
     pub(crate) fn clear_timeline_preview(&mut self) -> bool {
         self.view.preview_time.take().is_some()
-    }
-
-    pub(crate) fn current_preview_frame(
-        &self,
-        cx: &Context<Self>,
-    ) -> Option<(EditorPreviewFrame, (f32, f32))> {
-        let preview = self.preview.read(cx);
-        preview
-            .frame
-            .as_ref()
-            .cloned()
-            .map(|frame| (frame, preview.frame_size))
     }
 
     pub(crate) fn preview_resolution(&self) -> XY<u32> {
@@ -2606,15 +2602,36 @@ impl EditorWindow {
         self._text_events.push(subscription);
     }
 
+    /// `sidebar_view` is mounted `.cached()`, and `ui::TextInput` is a
+    /// `RenderOnce`, so notifying the input entity alone does not mark the
+    /// sidebar dirty. Observe it directly so typing, caret motion and IME
+    /// updates repaint only the sidebar while other sections stay cached.
+    pub(crate) fn observe_sidebar_input(
+        &mut self,
+        input: &Entity<ui::TextInputState>,
+        cx: &mut Context<Self>,
+    ) {
+        let sidebar = self.sidebar_view.clone();
+        self._text_events.push(cx.observe(input, move |_, _, cx| {
+            sidebar.update(cx, |_, cx| cx.notify());
+        }));
+    }
+
+    pub(crate) fn observe_transcript_input(
+        &mut self,
+        input: &Entity<ui::TextInputState>,
+        cx: &mut Context<Self>,
+    ) {
+        let transcript = self.transcript_view.clone();
+        self._text_events.push(cx.observe(input, move |_, _, cx| {
+            transcript.update(cx, |_, cx| cx.notify());
+        }));
+    }
+
     /// Where focus goes when a menu opens or a field commits: the root, so the
     /// window's own key handling (and the menu's arrows) resume.
     pub(crate) fn focus_handle_for_menu(&self) -> FocusHandle {
-        self.sidebar
-            .title_cards
-            .layers
-            .text_dialog
-            .as_ref()
-            .map_or_else(|| self.focus.clone(), |dialog| dialog.focus.clone())
+        self.focus.clone()
     }
 
     pub fn focus_root(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3378,16 +3395,6 @@ impl EditorWindow {
             return;
         };
         let mut preview = self.project.clone();
-        if let Some(dialog) = &self.sidebar.title_cards.layers.text_dialog
-            && let Some(item) = preview
-                .timeline
-                .as_mut()
-                .and_then(|timeline| timeline.text_segments.get_mut(dialog.card))
-                .and_then(|segment| segment.title_card.as_mut())
-                .and_then(|card| card.layers.get_mut(dialog.layer))
-        {
-            dialog.apply_to(item);
-        }
         if self.caption_seek_preview
             && !self.playing
             && let Some(timeline) = preview.timeline.as_mut()
@@ -3930,6 +3937,7 @@ impl EditorWindow {
         self.playing = false;
         self.view.playing = false;
         self.play_until = None;
+        self.play_skip = None;
         self.playback_follow.reset();
         true
     }
@@ -4041,6 +4049,18 @@ impl EditorWindow {
         // end-of-media effect stops at the timeline's.
         let end_tolerance = 1.0 / f64::from(EDITOR_PREVIEW_FPS);
         if self.playing
+            && let Some(skip) = self.play_skip.clone()
+            && next >= skip.start - end_tolerance
+            && next < skip.end - end_tolerance
+        {
+            self.play_skip = None;
+            let until = self.play_until;
+            self.start_playback(skip.end, cx);
+            self.play_until = until;
+            return;
+        }
+
+        if self.playing
             && let Some(until) = self.play_until
             && next >= until - end_tolerance
         {
@@ -4068,7 +4088,9 @@ impl EditorWindow {
 
     pub(crate) fn stop_playback_now(&mut self, cx: &mut Context<Self>) {
         self.clear_caption_regeneration_audition(cx);
+        self.clear_rough_cut_audition();
         self.play_until = None;
+        self.play_skip = None;
         self.playback_follow.reset();
         if self.preparing_transport_active() {
             self.preparing_command(None, Some(false));
@@ -4395,9 +4417,28 @@ impl EditorWindow {
         if self.playing {
             self.stop_playback(cx);
         }
+        self.play_skip = None;
         self.start_playback(from.max(0.0), cx);
         self.play_until = Some(until);
         cx.notify();
+    }
+
+    pub(crate) fn play_range_skipping(
+        &mut self,
+        from: f64,
+        skip: std::ops::Range<f64>,
+        until: f64,
+        cx: &mut Context<Self>,
+    ) {
+        if skip.end <= skip.start || until <= from {
+            return;
+        }
+        if skip.start <= from + 0.05 {
+            self.play_range(skip.end.min(until), until, cx);
+            return;
+        }
+        self.play_range(from, until, cx);
+        self.play_skip = Some(skip);
     }
 
     /// One pointer move of a ruler scrub. While paused, the playhead is read
@@ -4444,6 +4485,7 @@ impl EditorWindow {
     fn apply_seek(&mut self, time: f64) -> bool {
         // Moving the playhead by hand ends any shot audition.
         self.play_until = None;
+        self.play_skip = None;
         if self.preparing_transport_active() {
             self.preparing_command(Some(time), None);
             return false;
@@ -4644,7 +4686,6 @@ impl EditorWindow {
         }
         if self.camera_framing.is_open()
             || self.caption_style_editor
-            || self.sidebar.title_cards.layers.text_dialog.is_some()
             || self.sidebar.caption_translation.review_is_open()
             || self.preset_dialog.is_some()
         {
@@ -4688,9 +4729,7 @@ impl EditorWindow {
     /// (`useEditorShortcuts.ts:10`) and `e.repeat` is ignored there
     /// (`:42`) as `is_held` is here.
     fn on_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.cover_crop_key(&event.keystroke.key, window, cx)
-            || self.cover_text_dialog_key(event, window, cx)
-        {
+        if self.cover_crop_key(&event.keystroke.key, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -5015,6 +5054,42 @@ impl EditorWindow {
                 "y" => {
                     cx.stop_propagation();
                     self.redo(window, cx);
+                    window.refresh();
+                    return;
+                }
+                "d" if !keystroke.modifiers.shift
+                    && self.title_card_workspace_open()
+                    && let Some(crate::editor_canvas::CanvasSelection::CoverLayer(
+                        index,
+                        layer,
+                    )) = self.canvas_selection =>
+                {
+                    cx.stop_propagation();
+                    self.duplicate_cover_layer(index, layer, window, cx);
+                    window.refresh();
+                    return;
+                }
+                "]" if !keystroke.modifiers.shift
+                    && self.title_card_workspace_open()
+                    && let Some(crate::editor_canvas::CanvasSelection::CoverLayer(
+                        index,
+                        layer,
+                    )) = self.canvas_selection =>
+                {
+                    cx.stop_propagation();
+                    self.move_cover_layer_step(index, layer, 1, window, cx);
+                    window.refresh();
+                    return;
+                }
+                "[" if !keystroke.modifiers.shift
+                    && self.title_card_workspace_open()
+                    && let Some(crate::editor_canvas::CanvasSelection::CoverLayer(
+                        index,
+                        layer,
+                    )) = self.canvas_selection =>
+                {
+                    cx.stop_propagation();
+                    self.move_cover_layer_step(index, layer, -1, window, cx);
                     window.refresh();
                     return;
                 }
@@ -8833,6 +8908,7 @@ impl EditorWindow {
             return;
         }
         let input = cx.new(|cx| ui::TextInputState::single_line(window, cx));
+        self.observe_sidebar_input(&input, cx);
         self.push_text_subscription(cx.subscribe_in(
             &input,
             window,
@@ -12974,19 +13050,18 @@ impl EditorWindow {
                     .min_w_0()
                     .overflow_hidden()
                     .child(if self.title_card_workspace_open() {
-                        div()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(Hsla::from(self.theme.editor.text_2))
-                            .children(
-                                self.selected_title_card()
-                                    .map(|_| tr::editor::cover_templates::canvas_hint()),
-                            )
-                            .into_any_element()
+                        self.render_cover_canvas_toolbar(narrow, cx)
                     } else {
                         self.render_player_actions(narrow, cx).into_any_element()
                     }),
             )
+            .when(self.title_card_workspace_open(), |bar| {
+                bar.child(
+                    div()
+                        .flex_none()
+                        .child(self.render_cover_safe_zone_toggle(narrow, cx)),
+                )
+            })
         // Capwise hides the preview-resolution control: it only trades
         // preview sharpness for speed, never touches the export, and users
         // could not tell what "Full / 1/2 / 1/4" meant. The preview always
@@ -15435,7 +15510,6 @@ impl Render for EditorWindow {
             )
             .children(self.render_camera_ratio_dialog(cx))
             .children(self.render_caption_style_editor(window, cx))
-            .children(self.render_cover_text_dialog(window, cx))
             .children(self.render_translation_review(window, cx))
             .children(self.with_style_controls(|this| this.render_sidebar_menu(cx)))
             .children(self.render_toolbar_menu(cx))
@@ -17916,6 +17990,64 @@ mod tests {
     }
 
     // gpui's test windows have no platform window handle on macOS or Windows, which the editor needs.
+    #[cfg(target_os = "linux")]
+    #[gpui::test]
+    fn sidebar_caption_field_notifies_only_the_sidebar_on_edits(cx: &mut gpui::TestAppContext) {
+        use crate::editor_panels::FieldKey;
+        use std::cell::Cell;
+
+        let project = tempfile::tempdir().unwrap();
+        let project_path = project.path().to_path_buf();
+        let (editor, cx) = cx
+            .add_window_view(move |window, cx| EditorWindow::new(project_path.clone(), window, cx));
+        let input = editor.update_in(cx, |editor, window, cx| {
+            editor.set_error("captions".into(), window, cx);
+            editor.ensure_field(FieldKey::CaptionText(0), window, cx);
+            editor.field(FieldKey::CaptionText(0)).unwrap().clone()
+        });
+        let (sidebar, timeline, header) = editor.read_with(cx, |editor, _| {
+            (
+                editor.sidebar_view.clone(),
+                editor.timeline_view.clone(),
+                editor.header.clone(),
+            )
+        });
+        let editor_notifies = Rc::new(Cell::new(0));
+        let sidebar_notifies = Rc::new(Cell::new(0));
+        let timeline_notifies = Rc::new(Cell::new(0));
+        let header_notifies = Rc::new(Cell::new(0));
+        let _subscriptions = cx.update(|_, cx| {
+            let e = editor_notifies.clone();
+            let s = sidebar_notifies.clone();
+            let t = timeline_notifies.clone();
+            let h = header_notifies.clone();
+            [
+                cx.observe(&editor, move |_, _| e.set(e.get() + 1)),
+                cx.observe(&sidebar, move |_, _| s.set(s.get() + 1)),
+                cx.observe(&timeline, move |_, _| t.set(t.get() + 1)),
+                cx.observe(&header, move |_, _| h.set(h.get() + 1)),
+            ]
+        });
+        cx.run_until_parked();
+        editor_notifies.set(0);
+        sidebar_notifies.set(0);
+        timeline_notifies.set(0);
+        header_notifies.set(0);
+
+        input.update(cx, |input, cx| input.set_text("hello", cx));
+        cx.run_until_parked();
+        assert!(sidebar_notifies.get() >= 1);
+        assert_eq!(timeline_notifies.get(), 0);
+        assert_eq!(header_notifies.get(), 0);
+
+        sidebar_notifies.set(0);
+        input.update(cx, |input, cx| input.place_cursor(2, cx));
+        cx.run_until_parked();
+        assert!(sidebar_notifies.get() >= 1);
+        assert_eq!(timeline_notifies.get(), 0);
+        assert_eq!(header_notifies.get(), 0);
+    }
+
     #[cfg(target_os = "linux")]
     #[gpui::test]
     fn caption_download_tick_rebuilds_only_the_sidebar(cx: &mut gpui::TestAppContext) {

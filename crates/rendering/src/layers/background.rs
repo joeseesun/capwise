@@ -743,11 +743,15 @@ pub struct GradientOrColorUniforms {
     pub angle: f32,
     pub noise_intensity: f32,
     pub noise_scale: f32,
-    aspect_ratio: f32,
+    pub(crate) aspect_ratio: f32,
 }
 
 impl GradientOrColorUniforms {
-    fn to_buffer(mut self, device: &wgpu::Device, output_size: (u32, u32)) -> wgpu::Buffer {
+    pub(crate) fn to_buffer(
+        mut self,
+        device: &wgpu::Device,
+        output_size: (u32, u32),
+    ) -> wgpu::Buffer {
         self.aspect_ratio = output_size.0 as f32 / output_size.1 as f32;
         device.create_buffer_init(
             &(wgpu::util::BufferInitDescriptor {

@@ -3334,7 +3334,226 @@ impl EditorWindow {
                 .is_some_and(|captions| !captions.segments.is_empty());
 
         self.ensure_captions_init(cx);
+        if has_captions && self.sidebar.caption_tab == crate::editor_workbench::CaptionTab::Style {
+            let position_label = CAPTION_POSITIONS
+                .iter()
+                .find(|(value, _)| *value == settings.position)
+                .map_or_else(
+                    || match settings.position.as_str() {
+                        "top-left" => tr::editor::tabs::position::top_left(),
+                        "top-right" => tr::editor::tabs::position::top_right(),
+                        "bottom-left" => tr::editor::tabs::position::bottom_left(),
+                        "bottom-right" => tr::editor::tabs::position::bottom_right(),
+                        "top" => tr::editor::tabs::position::top_center(),
+                        _ => tr::editor::tabs::position::bottom_center(),
+                    },
+                    |(_, label)| label(),
+                );
+            let position = ui::Field::inline(&theme, tr::editor::tabs::captions::position()).child(
+                div().w(px(150.)).child(self.menu_select(
+                    SidebarMenu::CaptionPosition,
+                    "caption-position",
+                    position_label,
+                    cx,
+                )),
+            );
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(self.render_caption_style_choices(&settings, cx))
+                .child(position)
+                .into_any_element();
+        }
+        if has_captions
+            && self.sidebar.caption_tab == crate::editor_workbench::CaptionTab::Translation
+        {
+            return self.render_caption_translation(cx).into_any_element();
+        }
+
         let snapshot = transcription::ui_snapshot(&self.project_path);
+        let generating = snapshot.generating;
+        let has_audio = self
+            .summary()
+            .is_some_and(|summary| summary.has_microphone || summary.has_system_audio);
+        let error_color = Hsla::from(gpui::rgb(0xef4444));
+        let status_line: Option<AnyElement> = if let Some(error) = snapshot.generation_error.clone()
+        {
+            Some(
+                div()
+                    .text_size(px(12.))
+                    .text_color(error_color)
+                    .child(error)
+                    .into_any_element(),
+            )
+        } else if snapshot.refining {
+            Some(
+                div()
+                    .id("caption-refining")
+                    .text_size(px(12.))
+                    .text_color(Hsla::from(theme.editor.text_2))
+                    .child(SharedString::from(
+                        tr::editor::tabs::captions::refining_word_timings(),
+                    ))
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+
+        let has_recognized_captions = self
+            .project
+            .captions
+            .as_ref()
+            .is_some_and(|captions| !captions.segments.is_empty());
+        let quick_actions = has_recognized_captions.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    ui::EditorButton::plain(&theme, "caption-edit-all")
+                        .tinted(&theme)
+                        .start()
+                        .height(px(34.))
+                        .left_icon("icons/pencil.svg")
+                        .icon_size(px(14.))
+                        .label(tr::editor::workbench::edit_all_captions())
+                        .disabled(generating)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_caption_editor(window, cx)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            ui::EditorButton::plain(&theme, "caption-find-replace")
+                                .outlined(&theme)
+                                .grow()
+                                .start()
+                                .height(px(32.))
+                                .left_icon("icons/search.svg")
+                                .icon_size(px(14.))
+                                .label(tr::editor::tabs::captions::find_replace())
+                                .disabled(generating)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_transcript_search(window, cx)
+                                })),
+                        )
+                        .child(self.render_caption_review_button(cx)),
+                )
+                .into_any_element()
+        });
+
+        let body = if has_captions {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(self.render_caption_regeneration(has_audio, generating, cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .children(quick_actions)
+                        .child(self.render_caption_review(cx)),
+                )
+                .child(self.render_caption_content_list(cx))
+                .child(self.more_settings("captions", cx, move |this, cx| {
+                    let wants_resplit = this.project.captions.as_ref().is_some_and(|captions| {
+                        crate::caption_breaks::wants_resplit(&captions.segments)
+                    });
+                    let resplitting = this.sidebar.caption_resplit.running;
+                    let resplit = wants_resplit.then(|| {
+                        ui::EditorButton::plain(&theme, "caption-resplit")
+                            .tinted(&theme)
+                            .height(px(32.))
+                            .label(if resplitting {
+                                tr::editor::tabs::captions::resplitting()
+                            } else {
+                                tr::editor::tabs::captions::resplit()
+                            })
+                            .disabled(generating || resplitting)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.resplit_captions(false, window, cx)
+                            }))
+                            .into_any_element()
+                    });
+                    let (_, transcription) =
+                        this.render_caption_transcription(true, has_audio, &snapshot, cx);
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .children(resplit)
+                        .child(
+                            ui::EditorButton::plain(&theme, "caption-text-video-editor")
+                                .tinted(&theme)
+                                .left_icon("icons/scissors.svg")
+                                .label(tr::editor::workbench::text_video_edit())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_text_video_editor(window, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(Hsla::from(theme.editor.text_2))
+                                .child(tr::editor::workbench::video_edit_hint()),
+                        )
+                        .child(transcription)
+                        .into_any_element()
+                }))
+                .into_any_element()
+        } else {
+            let (setup_core, transcription) =
+                self.render_caption_transcription(false, has_audio, &snapshot, cx);
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .children(self.render_recording_setup(cx))
+                .children(self.render_recording_captions(cx))
+                .children(setup_core)
+                .children(status_line)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .children(quick_actions)
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(Hsla::from(theme.editor.text_2))
+                                .child(tr::editor::workbench::caption_empty()),
+                        )
+                        .child(transcription),
+                )
+                .into_any_element();
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .children(self.render_recording_setup(cx))
+            .children(self.render_recording_captions(cx))
+            .children(status_line)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_caption_transcription(
+        &self,
+        has_captions: bool,
+        has_audio: bool,
+        snapshot: &transcription::CaptionsUiSnapshot,
+        cx: &mut Context<Self>,
+    ) -> (Option<AnyElement>, AnyElement) {
+        let theme = self.theme;
         let running_model =
             crate::recording_autocaptions::running_model(&self.project_path, snapshot.generating);
         let models = if running_model.is_some() {
@@ -3353,20 +3572,6 @@ impl EditorWindow {
             .find(|(code, _)| *code == self.sidebar.caption_language)
             .map_or(
                 tr::editor::tabs::captions::language::auto(),
-                |(_, label)| label(),
-            );
-        let position_label = CAPTION_POSITIONS
-            .iter()
-            .find(|(value, _)| *value == settings.position)
-            .map_or_else(
-                || match settings.position.as_str() {
-                    "top-left" => tr::editor::tabs::position::top_left(),
-                    "top-right" => tr::editor::tabs::position::top_right(),
-                    "bottom-left" => tr::editor::tabs::position::bottom_left(),
-                    "bottom-right" => tr::editor::tabs::position::bottom_right(),
-                    "top" => tr::editor::tabs::position::top_center(),
-                    _ => tr::editor::tabs::position::bottom_center(),
-                },
                 |(_, label)| label(),
             );
 
@@ -3397,15 +3602,8 @@ impl EditorWindow {
         let deleting = snapshot.deleting.as_deref() == Some(model.name);
         let any_deleting = snapshot.deleting.is_some();
         let generating = snapshot.generating;
-        // `hasAudio` (`CaptionsTab.tsx:600-605`).
-        let has_audio = self
-            .summary()
-            .is_some_and(|summary| summary.has_microphone || summary.has_system_audio);
         let error_color = Hsla::from(gpui::rgb(0xef4444));
 
-        // The `KSelect.Trigger` with label, description and size
-        // (`CaptionsTab.tsx:824-860`); the info tooltip carries the engine
-        // identity the source puts behind the ⓘ button.
         let model_trigger = div()
             .id("caption-model")
             .w_full()
@@ -3469,36 +3667,6 @@ impl EditorWindow {
                 }),
             )
             .into_any_element()
-        };
-
-        let wants_resplit =
-            has_captions
-                && self.project.captions.as_ref().is_some_and(|captions| {
-                    crate::caption_breaks::wants_resplit(&captions.segments)
-                });
-        let resplitting = self.sidebar.caption_resplit.running;
-        let status_line: Option<AnyElement> = if let Some(error) = snapshot.generation_error.clone()
-        {
-            Some(
-                div()
-                    .text_size(px(12.))
-                    .text_color(error_color)
-                    .child(error)
-                    .into_any_element(),
-            )
-        } else if snapshot.refining {
-            Some(
-                div()
-                    .id("caption-refining")
-                    .text_size(px(12.))
-                    .text_color(Hsla::from(theme.editor.text_2))
-                    .child(SharedString::from(
-                        tr::editor::tabs::captions::refining_word_timings(),
-                    ))
-                    .into_any_element(),
-            )
-        } else {
-            None
         };
 
         let setup: Option<AnyElement> = if model_downloaded {
@@ -3598,66 +3766,6 @@ impl EditorWindow {
             Some(column.into_any_element())
         };
 
-        let has_recognized_captions = self
-            .project
-            .captions
-            .as_ref()
-            .is_some_and(|captions| !captions.segments.is_empty());
-        let quick_actions = has_recognized_captions.then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    ui::EditorButton::plain(&theme, "caption-edit-all")
-                        .tinted(&theme)
-                        .start()
-                        .height(px(34.))
-                        .left_icon("icons/pencil.svg")
-                        .icon_size(px(14.))
-                        .label(tr::editor::workbench::edit_all_captions())
-                        .disabled(generating)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.open_caption_editor(window, cx)),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(
-                            ui::EditorButton::plain(&theme, "caption-find-replace")
-                                .outlined(&theme)
-                                .grow()
-                                .start()
-                                .height(px(32.))
-                                .left_icon("icons/search.svg")
-                                .icon_size(px(14.))
-                                .label(tr::editor::tabs::captions::find_replace())
-                                .disabled(generating)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_transcript_search(window, cx)
-                                })),
-                        )
-                        .child(self.render_caption_review_button(cx)),
-                )
-                .into_any_element()
-        });
-        let resplit = wants_resplit.then(|| {
-            ui::EditorButton::plain(&theme, "caption-resplit")
-                .tinted(&theme)
-                .height(px(32.))
-                .label(if resplitting {
-                    tr::editor::tabs::captions::resplitting()
-                } else {
-                    tr::editor::tabs::captions::resplit()
-                })
-                .disabled(generating || resplitting)
-                .on_click(
-                    cx.listener(|this, _, window, cx| this.resplit_captions(false, window, cx)),
-                )
-                .into_any_element()
-        });
         let model_status = model_downloaded.then(|| {
             div()
                 .flex()
@@ -3760,97 +3868,10 @@ impl EditorWindow {
                 ),
             )
             .children(model_status)
-            .children(setup_more);
+            .children(setup_more)
+            .into_any_element();
 
-        let position = has_captions.then(|| {
-            ui::Field::inline(&theme, tr::editor::tabs::captions::position())
-                .child(div().w(px(150.)).child(self.menu_select(
-                    SidebarMenu::CaptionPosition,
-                    "caption-position",
-                    position_label,
-                    cx,
-                )))
-                .into_any_element()
-        });
-        if has_captions && self.sidebar.caption_tab == crate::editor_workbench::CaptionTab::Style {
-            return div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .child(self.render_caption_style_choices(&settings, cx))
-                .children(position)
-                .into_any_element();
-        }
-        if has_captions
-            && self.sidebar.caption_tab == crate::editor_workbench::CaptionTab::Translation
-        {
-            return self.render_caption_translation(cx).into_any_element();
-        }
-        let body = if has_captions {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(14.))
-                .child(self.render_caption_regeneration(has_audio, generating, cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .children(quick_actions)
-                        .child(self.render_caption_review(cx)),
-                )
-                .child(self.render_caption_content_list(cx))
-                .child(self.more_settings("captions", cx, move |_, cx| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.))
-                        .children(resplit)
-                        .child(
-                            ui::EditorButton::plain(&theme, "caption-text-video-editor")
-                                .tinted(&theme)
-                                .left_icon("icons/scissors.svg")
-                                .label(tr::editor::workbench::text_video_edit())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_text_video_editor(window, cx)
-                                })),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(Hsla::from(theme.editor.text_2))
-                                .child(tr::editor::workbench::video_edit_hint()),
-                        )
-                        .child(transcription)
-                        .into_any_element()
-                }))
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.))
-                .children(quick_actions)
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(Hsla::from(theme.editor.text_2))
-                        .child(tr::editor::workbench::caption_empty()),
-                )
-                .child(transcription)
-                .into_any_element()
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.))
-            .children(self.render_recording_setup(cx))
-            .children(self.render_recording_captions(cx))
-            .children(setup_core)
-            .children(status_line)
-            .child(body)
-            .into_any_element()
+        (setup_core, transcription)
     }
 
     pub(crate) fn render_caption_style_controls(&self, cx: &mut Context<Self>) -> AnyElement {

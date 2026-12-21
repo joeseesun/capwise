@@ -131,6 +131,7 @@ mod recording;
 mod recording_autocaptions;
 mod recording_defaults;
 mod recording_setup;
+mod rough_cut;
 #[cfg(feature = "screenshots")]
 mod screenshot;
 #[cfg(not(feature = "screenshots"))]

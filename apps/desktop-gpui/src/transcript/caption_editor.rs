@@ -25,6 +25,7 @@ struct Match {
 struct RowInput {
     input: Entity<ui::TextInputState>,
     _subscription: Subscription,
+    _observe: Subscription,
 }
 
 #[derive(Clone)]
@@ -494,6 +495,7 @@ impl EditorWindow {
         let inputs = editor.inputs.clone();
         let pending_id = editor.draft.as_ref().map(|(id, _)| id.clone());
         let view = cx.weak_entity();
+        let transcript_view = self.transcript_view.clone();
         let current_match = self
             .transcript
             .search
@@ -561,9 +563,16 @@ impl EditorWindow {
                                     });
                                 });
                             });
+                            let observe = cx.observe(&input, {
+                                let transcript_view = transcript_view.clone();
+                                move |_, cx| {
+                                    transcript_view.update(cx, |_, cx| cx.notify());
+                                }
+                            });
                             RowInput {
                                 input,
                                 _subscription: subscription,
+                                _observe: observe,
                             }
                         })
                         .input;

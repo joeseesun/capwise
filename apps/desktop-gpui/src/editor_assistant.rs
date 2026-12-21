@@ -31,6 +31,7 @@ Allowed operations (exact keys):
 {"type":"cover_duration","seconds":1.0} sets existing intro cover duration, 0.1..30 seconds.
 {"type":"caption_words","changes":[{"id":"source caption ID","index":0,"before":"exact original token","after":"rewritten token or short phrase","hidden":false}]} rewrites or corrects supplied caption words while preserving word timing. Only hide words explicitly marked can_hide:true in context, using hidden:true with after identical to before; never hide numbers, negations, or meaningful content. Rewrite phrases across their original word slots; do not invent timing. This changes SUBTITLE TEXT ONLY, never speech/audio/video.
 {"type":"caption_cut","query":"exact user-specified words or phrase"} searches the entire transcript locally and removes the matched speech FROM THE VIDEO, rippling all tracks. Use only when the user explicitly asks to cut/delete corresponding video or speech. Do not infer other cuts. Preserve the last clip, title cards and transitions. The user reviews the duration change before applying. For subtitle-text-only deletion use caption_replace.
+{"type":"dialogue_cut","cuts":[{"kind":"retake|filler|pause|off_topic","start_word":0,"end_word":2,"keep_seconds":0.35,"reason":"short explanation","needs_review":true}]} proposes batch rough-cut removals using word indices from rough_cut in context (never timestamps, up to 60 cuts). Never cut pauses where has_clicks or has_speech_sound is true. Set needs_review:true for retakes, off-topic asides, or uncertain calls; false for clear fillers or dead-air pauses. Cannot be combined with other operations or cover.
 {"type":"caption_replace","query":"exact user-specified keyword or phrase","replacement":"replacement text, or empty string to delete"} searches ALL active caption sources locally, ignoring ASCII case. Use this for an explicit request to find/delete/replace a keyword, including meaningful content, even beyond the supplied context batch. Empty replacement deletes matching text, not speech/audio/video. No match is a successful no-change result. Never use this for inferred filler cleanup; caption_words retains its can_hide guard.
 {"type":"caption_text","changes":[{"id":"source caption ID","before":"exact full text","after":"rewritten text"}]} is ONLY for supplied caption_sources with no words.
 {"type":"translate_captions","language":"fr","changes":[{"id":"display caption ID","before":"exact displayed source text","after":"translation"}]} translates supplied caption_display lines, preserves original, and enables bilingual display. Preserve meaning, names, numbers. May use any explicit target language. Do not mix translation with rewriting or cuts in one proposal; request the next step after applying.
@@ -98,6 +99,9 @@ enum Operation {
     },
     CaptionCut {
         query: String,
+    },
+    DialogueCut {
+        cuts: Vec<crate::rough_cut::DialogueCutProposal>,
     },
     CaptionReplace {
         query: String,
@@ -170,8 +174,24 @@ fn parse_plan(text: &str) -> Result<Plan, String> {
         .iter()
         .filter(|op| matches!(op, Operation::Cut { .. } | Operation::CaptionCut { .. }))
         .count();
-    if cuts > 1 || (plan.cover.is_some() && cuts != 0) {
+    let dialogue_cuts = plan
+        .operations
+        .iter()
+        .filter(|op| matches!(op, Operation::DialogueCut { .. }))
+        .count();
+    if cuts > 1 || (plan.cover.is_some() && (cuts != 0 || dialogue_cuts != 0)) {
         return Err("Use at most one cut and do not combine a cut with a cover.".into());
+    }
+    if dialogue_cuts > 1 || (dialogue_cuts == 1 && plan.operations.len() > 1) {
+        return Err("Use at most one dialogue_cut operation per plan and do not mix it with other operations.".into());
+    }
+    if plan.operations.iter().any(|op| {
+        matches!(
+            op,
+            Operation::DialogueCut { cuts } if cuts.is_empty() || cuts.len() > 60
+        )
+    }) {
+        return Err("dialogue_cut requires between 1 and 60 cuts.".into());
     }
     if plan.cover.as_ref().is_some_and(|cover| {
         cover.title.trim().is_empty()
@@ -184,12 +204,37 @@ fn parse_plan(text: &str) -> Result<Plan, String> {
     Ok(plan)
 }
 
+#[cfg(test)]
 async fn validated_plan<F, Fut>(
     project: &ProjectConfiguration,
     durations: &[f64],
     payload: &str,
-    mut request: F,
+    request: F,
 ) -> Result<(Plan, ProjectConfiguration), String>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    let (plan, candidate, _) =
+        validated_plan_with_context(project, durations, None, &[], payload, request).await?;
+    Ok((plan, candidate))
+}
+
+async fn validated_plan_with_context<F, Fut>(
+    project: &ProjectConfiguration,
+    durations: &[f64],
+    energy: Option<&crate::transcript::energy::EnergyEnvelope>,
+    click_times: &[f64],
+    payload: &str,
+    mut request: F,
+) -> Result<
+    (
+        Plan,
+        ProjectConfiguration,
+        Option<crate::rough_cut::RoughCutReview>,
+    ),
+    String,
+>
 where
     F: FnMut(String) -> Fut,
     Fut: std::future::Future<Output = Result<String, String>>,
@@ -200,8 +245,8 @@ where
         let result = parse_plan(&reply)
             .map_err(|detail| (tr::editor::assistant::invalid().to_string(), detail))
             .and_then(|plan| {
-                prepare(project, &plan, durations)
-                    .map(|candidate| (plan, candidate))
+                prepare_with_context(project, &plan, durations, energy, click_times)
+                    .map(|(candidate, rough_cut)| (plan, candidate, rough_cut))
                     .map_err(|error| {
                         let detail = if error == tr::editor::assistant::invalid() {
                             "One or more operations do not fit the supplied project state. Use the supplied IDs, word indices, before values, and valid timeline ranges. Omit any operation that cannot be safely applied.".to_string()
@@ -227,12 +272,30 @@ where
     Err(tr::editor::assistant::invalid().into())
 }
 
+#[cfg(test)]
 fn prepare(
     project: &ProjectConfiguration,
     plan: &Plan,
     durations: &[f64],
 ) -> Result<ProjectConfiguration, String> {
+    prepare_with_context(project, plan, durations, None, &[]).map(|(candidate, _)| candidate)
+}
+
+fn prepare_with_context(
+    project: &ProjectConfiguration,
+    plan: &Plan,
+    durations: &[f64],
+    energy: Option<&crate::transcript::energy::EnergyEnvelope>,
+    click_times: &[f64],
+) -> Result<
+    (
+        ProjectConfiguration,
+        Option<crate::rough_cut::RoughCutReview>,
+    ),
+    String,
+> {
     let mut next = project.clone();
+    let mut rough_cut_review = None;
     let invalid = || tr::editor::assistant::invalid().to_string();
     let mut seen = std::collections::HashSet::new();
     let supplied = context(project);
@@ -262,6 +325,7 @@ fn prepare(
                     | Operation::CaptionReplace { .. }
                     | Operation::Cut { .. }
                     | Operation::CaptionCut { .. }
+                    | Operation::DialogueCut { .. }
             )
         })
     {
@@ -493,6 +557,17 @@ fn prepare(
                     return Err(tr::editor::assistant::cut_blocked().into());
                 }
             }
+            Operation::DialogueCut { cuts } => {
+                let review = crate::rough_cut::resolve_dialogue_cuts(
+                    &next,
+                    durations,
+                    energy,
+                    click_times,
+                    cuts,
+                )?;
+                next = crate::rough_cut::compile_rough_cut(&next, durations, &review)?;
+                rough_cut_review = Some(review);
+            }
             Operation::CaptionReplace { query, replacement } => {
                 if !valid_caption_text(query)
                     || replacement.len() > 6000
@@ -608,7 +683,7 @@ fn prepare(
                 .any(|op| matches!(op, Operation::CoverDuration { .. })),
     )
     .map_err(|_| tr::editor::assistant::cut_blocked().to_string())?;
-    Ok(next)
+    Ok((next, rough_cut_review))
 }
 
 fn overlay_target(
@@ -701,10 +776,27 @@ fn context(project: &ProjectConfiguration) -> serde_json::Value {
     })
 }
 
+fn context_with_rough_cut(
+    project: &ProjectConfiguration,
+    durations: &[f64],
+    energy: Option<&crate::transcript::energy::EnergyEnvelope>,
+    click_times: &[f64],
+) -> serde_json::Value {
+    let mut value = context(project);
+    if let Some(rough_cut) =
+        crate::rough_cut::build_context(project, durations, energy, click_times)
+        && let Some(object) = value.as_object_mut()
+    {
+        object.insert("rough_cut".into(), rough_cut);
+    }
+    value
+}
+
 struct Preview {
     revision: String,
     candidate: ProjectConfiguration,
     plan: Plan,
+    rough_cut: Option<crate::rough_cut::RoughCutReview>,
 }
 
 #[derive(Default)]
@@ -1725,6 +1817,9 @@ impl EditorWindow {
         self.sidebar.tab = crate::editor_sidebar::SidebarTab::Assistant;
         self.transcript.open = false;
         self.reset_caption_editor(window, cx);
+        if self.transcript.energy.is_none() {
+            self.transcript_load_energy(cx);
+        }
         if let Some(input) = &self.assistant.input {
             window.focus(&input.read(cx).focus_handle(), cx);
         }
@@ -1801,7 +1896,9 @@ impl EditorWindow {
             return;
         }
         let project = self.project.clone();
+        let project_path = self.project_path.clone();
         let durations = self.clip_display_durations.clone();
+        let energy = self.transcript.energy.clone();
         let Ok(revision) = fingerprint(&project) else {
             return;
         };
@@ -1809,7 +1906,26 @@ impl EditorWindow {
         while self.assistant.messages.len() > 12 {
             self.assistant.messages.remove(0);
         }
-        let payload = serde_json::json!({"project":context(&project),"conversation":self.assistant.messages.iter().map(|(user,text)| serde_json::json!({"role":if *user {"user"} else {"assistant"},"text":text})).collect::<Vec<_>>(),"pending_plan":self.assistant.preview.as_ref().map(|preview| &preview.plan),"request":request,"task_instructions":quick_task.map(QuickTask::instructions),"active_skill":self.assistant.skill.as_ref().map(|skill| serde_json::json!({"name":skill.name,"body":skill.body}))}).to_string();
+        let conversation: Vec<_> = self
+            .assistant
+            .messages
+            .iter()
+            .map(|(user, text)| {
+                serde_json::json!({"role": if *user {"user"} else {"assistant"}, "text": text})
+            })
+            .collect();
+        let pending_plan = self
+            .assistant
+            .preview
+            .as_ref()
+            .and_then(|preview| serde_json::to_value(&preview.plan).ok());
+        let active_skill = self
+            .assistant
+            .skill
+            .as_ref()
+            .map(|skill| serde_json::json!({"name": skill.name, "body": skill.body}));
+        let task_instructions = quick_task.map(QuickTask::instructions);
+        let request_text = request.clone();
         let session = *self
             .assistant
             .session
@@ -1834,33 +1950,57 @@ impl EditorWindow {
         self.assistant.task = Some(cx.spawn_in(window, async move |this, cx| {
             let Ok(task) = cx.update(|_, cx| {
                 gpui_tokio::Tokio::spawn(cx, async move {
-                    let (plan, candidate) = tokio::time::timeout(
+                    let click_times =
+                        crate::rough_cut::load_click_source_times(&project_path, &durations);
+                    let project_context = context_with_rough_cut(
+                        &project,
+                        &durations,
+                        energy.as_deref(),
+                        &click_times,
+                    );
+                    let payload = serde_json::json!({
+                        "project": project_context,
+                        "conversation": conversation,
+                        "pending_plan": pending_plan,
+                        "request": request_text,
+                        "task_instructions": task_instructions,
+                        "active_skill": active_skill,
+                    })
+                    .to_string();
+                    let (plan, candidate, rough_cut) = tokio::time::timeout(
                         std::time::Duration::from_secs(180),
-                        validated_plan(&project, &durations, &payload, |payload| {
-                            let agent = agent.clone();
-                            let model = model.clone();
-                            let provider = provider.clone();
-                            async move {
-                                if let Some(agent) = &agent {
-                                    local_agents::chat(
-                                        agent,
-                                        model.as_deref().unwrap_or(&agent.model),
-                                        CONTRACT,
-                                        &payload,
-                                    )
-                                    .await
-                                } else {
-                                    llm::chat_json(
-                                        session,
-                                        &provider,
-                                        model.as_deref(),
-                                        CONTRACT,
-                                        &payload,
-                                    )
-                                    .await
+                        validated_plan_with_context(
+                            &project,
+                            &durations,
+                            energy.as_deref(),
+                            &click_times,
+                            &payload,
+                            |payload| {
+                                let agent = agent.clone();
+                                let model = model.clone();
+                                let provider = provider.clone();
+                                async move {
+                                    if let Some(agent) = &agent {
+                                        local_agents::chat(
+                                            agent,
+                                            model.as_deref().unwrap_or(&agent.model),
+                                            CONTRACT,
+                                            &payload,
+                                        )
+                                        .await
+                                    } else {
+                                        llm::chat_json(
+                                            session,
+                                            &provider,
+                                            model.as_deref(),
+                                            CONTRACT,
+                                            &payload,
+                                        )
+                                        .await
+                                    }
                                 }
-                            }
-                        }),
+                            },
+                        ),
                     )
                     .await
                     .map_err(|_| tr::editor::assistant::failed().to_string())??;
@@ -1868,6 +2008,7 @@ impl EditorWindow {
                         revision,
                         candidate,
                         plan,
+                        rough_cut,
                     })
                 })
             }) else {
@@ -1885,11 +2026,18 @@ impl EditorWindow {
                         this.assistant.preview = None;
                         let changed = fingerprint(&preview.candidate).ok().as_ref()
                             != Some(&preview.revision);
+                        let has_rough_cut = preview
+                            .rough_cut
+                            .as_ref()
+                            .is_some_and(|review| !review.cuts.is_empty());
                         let keyword_no_change = !changed
+                            && !has_rough_cut
                             && preview.plan.operations.iter().any(|operation| {
                                 matches!(
                                     operation,
-                                    Operation::CaptionReplace { .. } | Operation::CaptionCut { .. }
+                                    Operation::CaptionReplace { .. }
+                                        | Operation::CaptionCut { .. }
+                                        | Operation::DialogueCut { .. }
                                 )
                             });
                         this.assistant.messages.push((
@@ -1909,7 +2057,7 @@ impl EditorWindow {
                                 .operations
                                 .iter()
                                 .all(|op| matches!(op, Operation::CoverDuration { .. }));
-                        if changed || preview.plan.cover.is_some() {
+                        if changed || has_rough_cut || preview.plan.cover.is_some() {
                             this.assistant.preview = Some(preview);
                         }
                         if cover_only {
@@ -2153,6 +2301,7 @@ impl EditorWindow {
         for task in QuickTask::ALL {
             let label = task.label();
             let icon = match task {
+                QuickTask::RoughCut => "icons/sparkles.svg",
                 QuickTask::Cover => "icons/image.svg",
                 QuickTask::Rewrite => "icons/pencil.svg",
                 QuickTask::Fillers => "icons/scissors.svg",
@@ -2203,6 +2352,364 @@ impl EditorWindow {
                     .child(tr::editor::assistant::notice()),
             )
             .into_any_element()
+    }
+
+    fn toggle_rough_cut_item(&mut self, id: usize, cx: &mut Context<Self>) {
+        let Some(preview) = self.assistant.preview.as_mut() else {
+            return;
+        };
+        if fingerprint(&self.project).ok().as_ref() != Some(&preview.revision) {
+            self.assistant.error = Some(tr::editor::assistant::changed().into());
+            cx.notify();
+            return;
+        }
+        let Some(review) = preview.rough_cut.as_mut() else {
+            return;
+        };
+        review.toggle(id);
+        match crate::rough_cut::compile_rough_cut(
+            &self.project,
+            &self.clip_display_durations,
+            review,
+        ) {
+            Ok(candidate) => {
+                preview.candidate = candidate;
+                self.assistant.error = None;
+            }
+            Err(error) => {
+                review.toggle(id);
+                self.assistant.error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_all_safe_rough_cuts(&mut self, cx: &mut Context<Self>) {
+        let Some(preview) = self.assistant.preview.as_mut() else {
+            return;
+        };
+        if fingerprint(&self.project).ok().as_ref() != Some(&preview.revision) {
+            self.assistant.error = Some(tr::editor::assistant::changed().into());
+            cx.notify();
+            return;
+        }
+        let Some(review) = preview.rough_cut.as_mut() else {
+            return;
+        };
+        let target = !review.all_safe_included();
+        review.set_all_safe(target);
+        match crate::rough_cut::compile_rough_cut(
+            &self.project,
+            &self.clip_display_durations,
+            review,
+        ) {
+            Ok(candidate) => {
+                preview.candidate = candidate;
+                self.assistant.error = None;
+            }
+            Err(error) => {
+                review.set_all_safe(!target);
+                self.assistant.error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn clear_rough_cut_audition(&mut self) {
+        if let Some(review) = self
+            .assistant
+            .preview
+            .as_mut()
+            .and_then(|preview| preview.rough_cut.as_mut())
+        {
+            review.active_audition = None;
+        }
+    }
+
+    fn audition_rough_cut_item(&mut self, id: usize, after: bool, cx: &mut Context<Self>) {
+        let total = self.total_duration();
+        let Some(output_range) = self
+            .assistant
+            .preview
+            .as_ref()
+            .and_then(|preview| preview.rough_cut.as_ref())
+            .and_then(|review| review.cuts.iter().find(|cut| cut.id == id))
+            .map(|cut| cut.output_range.clone())
+        else {
+            return;
+        };
+        let from = (output_range.start - 1.2).max(0.0);
+        let until = (output_range.end + 1.2).min(total);
+        if after {
+            self.play_range_skipping(from, output_range, until, cx);
+        } else {
+            self.play_range(from, until, cx);
+        }
+        if let Some(review) = self
+            .assistant
+            .preview
+            .as_mut()
+            .and_then(|preview| preview.rough_cut.as_mut())
+        {
+            review.active_audition = Some((id, after));
+        }
+    }
+
+    fn render_rough_cut_card(
+        &self,
+        cut: &crate::rough_cut::ResolvedCut,
+        active_audition: Option<(usize, bool)>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let cut_id = cut.id;
+        let kind_label = match cut.kind {
+            crate::rough_cut::DialogueCutKind::Retake => {
+                tr::editor::review::rough_cut::kind_retake()
+            }
+            crate::rough_cut::DialogueCutKind::Filler => {
+                tr::editor::review::rough_cut::kind_filler()
+            }
+            crate::rough_cut::DialogueCutKind::Pause => tr::editor::review::rough_cut::kind_pause(),
+            crate::rough_cut::DialogueCutKind::OffTopic => {
+                tr::editor::review::rough_cut::kind_off_topic()
+            }
+        };
+        let mut header = div()
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(Hsla::from(theme.editor.text_3))
+                    .child(clock(cut.output_range.start)),
+            )
+            .child(
+                div()
+                    .px(px(5.))
+                    .py(px(1.))
+                    .rounded(px(4.))
+                    .bg(Hsla::from(theme.editor.card))
+                    .text_size(px(10.))
+                    .text_color(Hsla::from(theme.editor.text_2))
+                    .child(kind_label),
+            );
+        for guard in &cut.guards {
+            let guard_label = match guard {
+                crate::rough_cut::ReviewGuard::HasScreenClicks => {
+                    Some(tr::editor::review::rough_cut::guard_clicks())
+                }
+                crate::rough_cut::ReviewGuard::AcousticTight => {
+                    Some(tr::editor::review::rough_cut::guard_acoustic())
+                }
+                crate::rough_cut::ReviewGuard::JudgmentCall => None,
+            };
+            if let Some(label) = guard_label {
+                header = header.child(
+                    div()
+                        .px(px(5.))
+                        .py(px(1.))
+                        .rounded(px(4.))
+                        .bg(gpui::rgb(0xf59e0b).opacity(0.15))
+                        .text_size(px(10.))
+                        .text_color(gpui::rgb(0xd97706))
+                        .child(label),
+                );
+            }
+        }
+        header = header.child(div().flex_1()).child(
+            ui::EditorButton::plain(&theme, ("rough-cut-toggle", cut_id))
+                .height(px(22.))
+                .padding_x(px(7.))
+                .text_size(px(11.))
+                .pressed(cut.included)
+                .outlined(&theme)
+                .label(if cut.included {
+                    tr::editor::review::rough_cut::keep_cut()
+                } else {
+                    tr::editor::review::rough_cut::skip_cut()
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_rough_cut_item(cut_id, cx);
+                })),
+        );
+
+        let before_active = active_audition == Some((cut_id, false));
+        let after_active = active_audition == Some((cut_id, true));
+
+        let mut snippet = div()
+            .flex()
+            .flex_wrap()
+            .items_baseline()
+            .gap(px(4.))
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .min_w_0();
+        if !cut.context_before.is_empty() {
+            snippet = snippet.child(
+                div()
+                    .text_color(Hsla::from(theme.editor.text_2))
+                    .child(cut.context_before.clone()),
+            );
+        }
+        snippet = snippet.child(
+            div()
+                .text_color(Hsla::from(theme.editor.text_3))
+                .line_through()
+                .child(cut.removed_text.clone()),
+        );
+        if !cut.context_after.is_empty() {
+            snippet = snippet.child(
+                div()
+                    .text_color(Hsla::from(theme.editor.text_2))
+                    .child(cut.context_after.clone()),
+            );
+        }
+
+        div()
+            .p(px(8.))
+            .rounded(px(8.))
+            .bg(Hsla::from(theme.editor.ctl))
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .when(!cut.included, |card| card.opacity(0.65))
+            .child(header)
+            .child(snippet)
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .line_height(px(16.))
+                    .text_color(Hsla::from(theme.editor.text_2))
+                    .whitespace_normal()
+                    .child(cut.reason.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        ui::EditorButton::plain(&theme, ("rough-cut-before", cut_id))
+                            .left_icon("icons/play.svg")
+                            .icon_size(px(11.))
+                            .height(px(22.))
+                            .padding_x(px(7.))
+                            .text_size(px(11.))
+                            .pressed(before_active)
+                            .label(tr::editor::review::rough_cut::before())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.audition_rough_cut_item(cut_id, false, cx);
+                            })),
+                    )
+                    .child(
+                        ui::EditorButton::plain(&theme, ("rough-cut-after", cut_id))
+                            .left_icon("icons/play.svg")
+                            .icon_size(px(11.))
+                            .height(px(22.))
+                            .padding_x(px(7.))
+                            .text_size(px(11.))
+                            .pressed(after_active)
+                            .label(tr::editor::review::rough_cut::after())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.audition_rough_cut_item(cut_id, true, cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_rough_cut_review(
+        &self,
+        review: &crate::rough_cut::RoughCutReview,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let mut root = div().flex().flex_col().gap(px(8.));
+        let needs_review_count = review.needs_review_count();
+        if needs_review_count > 0 {
+            let mut section = div().flex().flex_col().gap(px(6.)).child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(Hsla::from(theme.editor.text_2))
+                    .child(format!(
+                        "{} ({needs_review_count})",
+                        tr::editor::review::rough_cut::needs_review()
+                    )),
+            );
+            for cut in review.cuts.iter().filter(|cut| cut.needs_review) {
+                section =
+                    section.child(self.render_rough_cut_card(cut, review.active_audition, cx));
+            }
+            root = root.child(section);
+        }
+        let safe_count = review.safe_count();
+        if safe_count > 0 {
+            let all_safe = review.all_safe_included();
+            let mut section = div().flex().flex_col().gap(px(6.)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(11.))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(Hsla::from(theme.editor.text_2))
+                            .child(format!(
+                                "{} ({safe_count})",
+                                tr::editor::review::rough_cut::safe_edits()
+                            )),
+                    )
+                    .child(
+                        ui::EditorButton::plain(&theme, "rough-cut-safe-toggle-all")
+                            .height(px(22.))
+                            .padding_x(px(7.))
+                            .text_size(px(11.))
+                            .label(if all_safe {
+                                tr::editor::review::rough_cut::skip_all()
+                            } else {
+                                tr::editor::review::rough_cut::keep_all()
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_all_safe_rough_cuts(cx);
+                            })),
+                    )
+                    .child(
+                        ui::EditorButton::plain(&theme, "rough-cut-safe-expand")
+                            .height(px(22.))
+                            .padding_x(px(6.))
+                            .right_icon(if review.safe_expanded {
+                                "icons/chevron-up.svg"
+                            } else {
+                                "icons/chevron-down.svg"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(review) = this
+                                    .assistant
+                                    .preview
+                                    .as_mut()
+                                    .and_then(|preview| preview.rough_cut.as_mut())
+                                {
+                                    review.safe_expanded = !review.safe_expanded;
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+            );
+            if review.safe_expanded {
+                for cut in review.cuts.iter().filter(|cut| !cut.needs_review) {
+                    section =
+                        section.child(self.render_rough_cut_card(cut, review.active_audition, cx));
+                }
+            }
+            root = root.child(section);
+        }
+        root.into_any_element()
     }
 
     /// A proposed change: what it does in one line each, the duration shift
@@ -2325,6 +2832,9 @@ impl EditorWindow {
             }
         }
         card = card.child(lines);
+        if let Some(review) = &preview.rough_cut {
+            card = card.child(self.render_rough_cut_review(review, cx));
+        }
         if preview.plan.cover.is_some() {
             card = card.child(self.render_cover_ai_choices(cx));
         }
@@ -2411,7 +2921,14 @@ impl EditorWindow {
                         ui::ButtonSize::Sm,
                     )
                     .label(tr::editor::assistant::apply())
-                    .disabled(stale || state.busy)
+                    .disabled(
+                        stale
+                            || state.busy
+                            || preview
+                                .rough_cut
+                                .as_ref()
+                                .is_some_and(|review| review.selected_count() == 0),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| this.apply_assistant(window, cx))),
                 ),
         );
@@ -2668,6 +3185,11 @@ fn operation_label(operation: &Operation) -> String {
             "{} · {query}",
             tr::editor::transcript::delete_matches_tooltip()
         ),
+        Operation::DialogueCut { cuts } => format!(
+            "{} · {}",
+            tr::editor::review::rough_cut::operation(),
+            cuts.len()
+        ),
         Operation::CaptionReplace { query, replacement } => format!(
             "{} · {query} → {replacement}",
             tr::editor::assistant::caption_edits()
@@ -2799,6 +3321,7 @@ mod tests {
             revision: fingerprint(&original).unwrap(),
             candidate: prepare(&original, &proposal).unwrap(),
             plan: proposal,
+            rough_cut: None,
         }
     }
 
@@ -3536,5 +4059,36 @@ mod tests {
             fingerprint(&original).unwrap(),
             fingerprint(&candidate).unwrap()
         );
+    }
+
+    #[test]
+    fn rough_cut_plan_validates_mixing_bounds_and_compiles_selected_cuts() {
+        assert!(
+            parse_plan(
+                r#"{"message":"ok","operations":[{"type":"dialogue_cut","cuts":[{"kind":"filler","start_word":0,"end_word":0,"reason":"hesitation"}]},{"type":"camera_visible","visible":false}],"cover":null}"#
+            )
+            .is_err()
+        );
+
+        let original = caption_project();
+        let proposal = plan(vec![Operation::DialogueCut {
+            cuts: vec![crate::rough_cut::DialogueCutProposal {
+                kind: crate::rough_cut::DialogueCutKind::Filler,
+                start_word: 0,
+                end_word: 0,
+                keep_seconds: None,
+                reason: "Opening filler".into(),
+                needs_review: false,
+            }],
+        }]);
+        let (candidate, review) =
+            prepare_with_context(&original, &proposal, &[10.], None, &[]).unwrap();
+        let mut review = review.unwrap();
+        assert_eq!(review.cuts.len(), 1);
+        assert!(candidate.timeline.as_ref().unwrap().duration() < 10.0);
+
+        review.toggle(review.cuts[0].id);
+        let reverted = crate::rough_cut::compile_rough_cut(&original, &[10.], &review).unwrap();
+        assert!((reverted.timeline.as_ref().unwrap().duration() - 10.0).abs() < 1e-6);
     }
 }

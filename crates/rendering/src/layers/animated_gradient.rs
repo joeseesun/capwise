@@ -94,12 +94,30 @@ impl AnimatedGradientLayer {
         config: AnimatedGradientConfig,
         project: &ProjectUniforms,
     ) -> Self {
-        let normalized = config.normalized();
-        let uniforms = AnimatedGradientUniforms::new(
-            &normalized,
+        Self::new_with_timing(
+            device,
+            config,
             project.output_size,
             f64::from(project.frame_number) / f64::from(project.frame_rate.max(1)),
-        );
+        )
+    }
+
+    pub(crate) fn new_for_output(
+        device: &wgpu::Device,
+        config: AnimatedGradientConfig,
+        output_size: (u32, u32),
+    ) -> Self {
+        Self::new_with_timing(device, config, output_size, 0.0)
+    }
+
+    fn new_with_timing(
+        device: &wgpu::Device,
+        config: AnimatedGradientConfig,
+        output_size: (u32, u32),
+        seconds: f64,
+    ) -> Self {
+        let normalized = config.normalized();
+        let uniforms = AnimatedGradientUniforms::new(&normalized, output_size, seconds);
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Animated gradient uniforms"),
             contents: bytemuck::bytes_of(&uniforms),
@@ -199,7 +217,7 @@ impl AnimatedGradientLayer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let surface_size = surface_size(project.output_size);
+        let surface_size = surface_size(output_size);
         let surface_view = Self::surface_view(device, surface_size);
         let composite_bind_group =
             Self::composite_bind_group(device, &composite_layout, &buffer, &surface_view, &sampler);
@@ -275,22 +293,43 @@ impl AnimatedGradientLayer {
         project: &ProjectUniforms,
     ) {
         let seconds = f64::from(project.frame_number) / f64::from(project.frame_rate.max(1));
+        self.prepare_with_timing(device, queue, config, project.output_size, seconds);
+    }
+
+    pub(crate) fn prepare_static(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        config: AnimatedGradientConfig,
+        output_size: (u32, u32),
+    ) {
+        self.prepare_with_timing(device, queue, config, output_size, 0.0);
+    }
+
+    fn prepare_with_timing(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        config: AnimatedGradientConfig,
+        output_size: (u32, u32),
+        seconds: f64,
+    ) {
         let mut uniforms = self.uniforms;
         if self.config != config {
             let normalized = config.normalized();
-            uniforms = AnimatedGradientUniforms::new(&normalized, project.output_size, seconds);
+            uniforms = AnimatedGradientUniforms::new(&normalized, output_size, seconds);
             self.motion_speed = f64::from(normalized.motion_speed) / 50.0;
             self.config = config;
         }
         uniforms.motion[0] = (seconds * self.motion_speed) as f32;
-        uniforms.output[0] = project.output_size.0 as f32;
-        uniforms.output[1] = project.output_size.1 as f32;
+        uniforms.output[0] = output_size.0 as f32;
+        uniforms.output[1] = output_size.1 as f32;
         if uniforms != self.uniforms {
             queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&uniforms));
             self.uniforms = uniforms;
             self.surface_dirty = true;
         }
-        let size = surface_size(project.output_size);
+        let size = surface_size(output_size);
         if self.surface_size != size {
             self.surface_view = Self::surface_view(device, size);
             self.composite_bind_group = Self::composite_bind_group(

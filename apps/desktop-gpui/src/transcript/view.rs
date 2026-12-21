@@ -1410,6 +1410,7 @@ impl EditorWindow {
             input.set_placeholder(tr::editor::transcript::search_placeholder());
             input
         });
+        self.observe_transcript_input(&input, cx);
         let subscription = cx.subscribe_in(
             &input,
             window,
@@ -1432,6 +1433,7 @@ impl EditorWindow {
             input.set_placeholder(tr::editor::transcript::replace_placeholder());
             input
         });
+        self.observe_transcript_input(&replace, cx);
         let subscription = cx.subscribe_in(
             &replace,
             window,
@@ -2983,7 +2985,7 @@ impl EditorWindow {
         true
     }
 
-    fn transcript_load_energy(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn transcript_load_energy(&mut self, cx: &mut Context<Self>) {
         if self.transcript.energy_loading {
             return;
         }

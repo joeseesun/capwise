@@ -533,11 +533,11 @@ fn page_retry_seconds(page: &crate::stock_media::SearchPage) -> Option<u64> {
 static STOCK_KEYCHAIN_READ: LazyLock<Arc<tokio::sync::Semaphore>> =
     LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(1)));
 
-fn cached_credentials(provider: Provider) -> Option<bool> {
+pub(crate) fn cached_credentials(provider: Provider) -> Option<bool> {
     crate::ai_store::key_available_cached(crate::ai_store::Kind::Stock, provider_id(provider))
 }
 
-fn credentials_for(provider: Provider, key: &str) -> Credentials<'_> {
+pub(crate) fn credentials_for(provider: Provider, key: &str) -> Credentials<'_> {
     match provider {
         Provider::Unsplash => Credentials {
             unsplash: Some(key),
@@ -550,7 +550,7 @@ fn credentials_for(provider: Provider, key: &str) -> Credentials<'_> {
     }
 }
 
-async fn stock_key(provider: Provider) -> Result<String, StockError> {
+pub(crate) async fn stock_key(provider: Provider) -> Result<String, StockError> {
     read_stock_key_with(provider, STOCK_KEYCHAIN_READ.clone(), |provider| {
         crate::ai_store::key(crate::ai_store::Kind::Stock, provider_id(provider))
     })
@@ -591,7 +591,7 @@ where
     }
 }
 
-fn stock_error(error: &StockError) -> String {
+pub(crate) fn stock_error(error: &StockError) -> String {
     match error {
         StockError::Credentials => tr::editor::assets::credentials().into(),
         StockError::Http {
@@ -999,6 +999,7 @@ impl EditorWindow {
                         this.search_assets(1, true, window, cx);
                     }
                 });
+            self.observe_sidebar_input(&input, cx);
             self.push_text_subscription(subscription);
             self.assets.input = Some(input);
             if cached_credentials(Provider::Unsplash) == Some(false)
@@ -1651,7 +1652,7 @@ impl EditorWindow {
         self.assets.next_page = None;
     }
 
-    fn stock_client(&mut self) -> Result<Arc<StockMediaClient>, StockError> {
+    pub(crate) fn stock_client(&mut self) -> Result<Arc<StockMediaClient>, StockError> {
         if let Some(client) = &self.assets.client {
             return Ok(client.clone());
         }

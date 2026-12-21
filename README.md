@@ -32,22 +32,22 @@
 
 | 能力                   | 你得到的结果                                                               |
 | ---------------------- | -------------------------------------------------------------------------- |
-| 屏幕、摄像头与声音录制 | 录下整屏、窗口或区域，按需加入讲解和系统声音。截图可标注、复制和保存       |
+| 屏幕、摄像头与声音录制 | 录下整屏、窗口或区域，悬浮录制条可自由拖拽并记住位置，截图可标注、复制和保存 |
 | 虚拟形象               | 让 2.5D 形象跟随头部动作、表情和声音，支持导入立绘与头像包                 |
 | 录后工作流             | 按预设识别字幕、校对和翻译，增强人声、调整美颜与速度。AI 步骤需配置模型    |
 | 按文字剪辑             | 选中说错的句子，预览后剪掉对应的画面和声音，也能查找停顿与口头禅           |
 | 时间线编辑             | 按标记拆分镜头，用自动缩放、3D 透视、按键显示和箭头突出操作                |
-| 字幕工作台             | 在「内容 / 翻译 / 样式」中分别校对文字、审阅译文、调整外观                 |
+| 字幕工作台             | 在「内容 / 翻译 / 样式」中瞬时编辑字幕、审阅译文、调整外观，AI 校对保护专有名词 |
 | 双语字幕               | 选择常见语言或自定义目标语言，原文与译文分别设置颜色、描边、阴影与字体     |
 | 音乐与配音             | 边看画面边配音，停录自动落轨。搜索和试听在线配乐，调整音量、闪避与淡入淡出 |
-| AI 剪辑助手            | 用一句话提出需求，审阅修改方案后应用，也可以撤销                           |
+| AI 剪辑助手            | 用一句话提出需求，支持智能粗剪预览与剪前/剪后试听，确认后应用并可撤销      |
 | 助手内制作封面         | 从描述到背景生成、标题和时长设置、预览应用，在同一工作区完成               |
 | 模型与 ACP 接入        | 配置自己的模型服务，或连接本机已安装并登录的 ACP 助手                      |
 | 共享素材库与在线搜索   | 图片、音乐、视频以缩略图管理，跨项目复用；图片与视频搜索分别进入对应来源   |
 | 文字与贴纸             | 直接编辑文字、设置动效，使用可搜索的 Emoji 和 Lucide 图标                  |
 | 提词器                 | 写稿与读稿分开，支持滚动、调速、跳行和录制联动                             |
 | 画面与隐私             | 调整画中画、光标和背景，用关键帧控制图层动画，遮挡敏感信息                 |
-| 多平台封面             | 用安全区和缩略图检查标题位置，导出 YouTube、B 站、小红书和视频号封面       |
+| 多平台封面             | 极简三栏封面工坊：摄影棚质感背景、在线搜图与 AI 生图、自动对比度、一键平台安全区开关 |
 | 本地项目与导出         | 保存可继续编辑的项目，再导出 MP4、GIF 或 SRT / VTT 字幕                    |
 
 ## 开始录制
@@ -102,7 +102,7 @@ mkdir videos
 
 ![字幕内容与双语预览](website/public/assets/bilingual.webp)
 
-「内容 / 翻译 / 样式」分开操作。原文与译文字体、颜色、描边和阴影独立设置；翻译可选择常见语言，也支持自定义。审阅后导出视频或单独导出 SRT / VTT。
+「内容 / 翻译 / 样式」分开操作，右侧列表打字与画布直改同样即时跟手。原文与译文字体、颜色、描边和阴影独立设置；AI 校对自动保护专有名词与产品名；翻译可选择常见语言，也支持自定义。审阅后导出视频或单独导出 SRT / VTT。
 
 ![剪辑后，「嗯、呃、啊」被划掉，时间线同步缩短](website/public/assets/cut.webp)
 
@@ -114,7 +114,7 @@ mkdir videos
 
 ![灵录 AI 助手与快捷任务](website/public/assets/helper.webp)
 
-在声音标签右侧打开助手，选择模型、发送快捷任务或输入自己的要求。字幕与编辑方案可以审阅、应用和撤销。**制作封面会直接调用所配置的图片服务并应用结果**，对话内可预览、继续编辑、换一张或撤销；生成可能收费。
+在声音标签右侧打开助手，选择模型、发送快捷任务或输入自己的要求。字幕编辑与智能粗剪方案支持逐项保留 / 跳过和剪前 / 剪后试听对比，确认后应用并可撤销。**制作封面会直接调用所配置的图片服务并应用结果**，对话内可预览、继续编辑、换一张或撤销；生成可能收费。
 
 ### 画面、素材与提词器
 
@@ -130,7 +130,7 @@ mkdir videos
 
 ![封面工作台里的平台安全区、手机缩略图与版式模板](website/public/assets/covers.webp)
 
-在封面工作台切换 YouTube、B 站、小红书和视频号安全区。检查手机预览，再导出独立 PNG 或把封面保留为片头。
+全新极简三栏封面工作台（「模板 / 背景 / 图层」），内置 12 款干净的摄影棚质感背景和 8 套 60-30-10 配色方案，并支持 Unsplash / Pixabay 在线搜图、内置壁纸、视频取帧和本地 / AI 生图。切换任何背景都会自动判断明暗并适配浅色 / 深色文字，支持直选文字颜色、一键黑白反转和自动扩框调字号。标签栏下方与画布顶栏常驻「平台安全区」一键开关，快速切换 YouTube、B 站、小红书和视频号安全区，导出独立 PNG 或保留为可编辑片头。
 
 ## AI 助手如何工作
 
@@ -242,12 +242,13 @@ Core recording and editing do not require a cloud account. Optional AI features 
 
 ### Highlights
 
-- Record a screen, window or region, or annotate a screenshot. Present with a camera or a 2.5D avatar with on-device face tracking and lip sync.
-- Zoom into clicks automatically. Configure a model and a preset to transcribe, proofread and translate captions after recording. Hide filler words in captions or review cuts in the transcript.
+- Record a screen, window or region with a freely draggable controls bar (per-display position memory), or annotate a screenshot. Present with a camera or a 2.5D avatar with on-device face tracking and lip sync.
+- Zoom into clicks automatically. Configure a model and a preset to transcribe, proofread (with proper-noun protection) and translate captions after recording. Hide filler words in captions or review smart rough cuts with before/after audition playback.
 - Use the [CLI](https://capwise.qiaomu.ai/#cli) to validate projects, extract bilingual SRT files and batch export MP4 videos.
-- Record narration in sync with playback, browse the [music library](https://capwise.qiaomu.ai/music/), animate overlays with keyframes, mask private details and export platform-specific covers.
+- Record narration in sync with playback, browse the [music library](https://capwise.qiaomu.ai/music/), animate overlays with keyframes and mask private details.
+- Redesigned 3-tab Cover Studio (**Templates / Background / Layers**) with 12 clean studio silk backdrops, 8 curated 60-30-10 palettes, Unsplash/Pixabay stock search, video frames & AI backgrounds, automatic dark/light text contrast, direct color & auto-fit font size controls, and a 1-click YouTube/Bilibili/Xiaohongshu/WeChat safe-zone toggle.
 - Native Rust + GPUI editor with timeline markers, 3D shots, keystroke overlays and MP4, GIF, SRT and VTT export.
-- Separate content, translation, and style workspaces; independent original/translated subtitle styling.
+- Separate content, translation, and style workspaces with instant right-sidebar caption editing and independent original/translated subtitle styling.
 - An editing assistant that proposes changes for review before applying them, with undo support.
 - In-assistant cover generation and application, editable titles and cover duration (1 second for a new cover).
 - Shared thumbnail-based assets, searchable Emoji/Lucide stickers, and an editable teleprompter.

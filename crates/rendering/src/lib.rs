@@ -9304,6 +9304,14 @@ impl RendererLayers {
         if parts.background {
             self.background.render_surface(encoder);
         }
+        if let Some(card) = self
+            .overlays
+            .as_mut()
+            .and_then(|overlays| overlays.title_card.as_mut())
+            .filter(|card| card.visible())
+        {
+            card.render_surface(encoder);
+        }
 
         let mut passes = LayerPasses {
             encoder,

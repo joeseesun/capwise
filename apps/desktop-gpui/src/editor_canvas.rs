@@ -962,6 +962,10 @@ impl EditorWindow {
                 cx,
             );
             self.canvas_selection = Some(element);
+            if matches!(element, CanvasSelection::CoverLayer(..)) {
+                self.sidebar.title_cards.panel_tab =
+                    crate::editor_title_cards::CoverPanelTab::Layers;
+            }
         } else if let Some((kind, index)) = element.timeline_selection() {
             self.canvas_selection = Some(element);
             self.set_selection(
