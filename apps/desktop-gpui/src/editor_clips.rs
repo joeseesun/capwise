@@ -798,6 +798,7 @@ impl EditorWindow {
             return;
         }
         let input = cx.new(|cx| ui::TextInputState::single_line(window, cx));
+        self.observe_sidebar_input(&input, cx);
         let subscription = cx.subscribe_in(
             &input,
             window,

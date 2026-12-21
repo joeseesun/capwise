@@ -3,7 +3,8 @@
 //! covers, and is left out when they picked no one.
 
 use cap_project::{
-    CoverLayer, CoverLayerKind, CoverPersonaRef, LayerPose, TitleCardSubjectSide, XY,
+    CoverLayer, CoverLayerKind, CoverPersonaRef, LayerPose, TextAlign, TextBackgroundStyle,
+    TitleCardBackground, TitleCardSubjectSide, XY,
 };
 use gpui::{AsyncWindowContext, Context, Window};
 
@@ -54,6 +55,12 @@ impl CoverSafeZone {
         Self::Xiaohongshu,
         Self::WeChatChannels,
     ];
+    const PLATFORMS: [Self; 4] = [
+        Self::YouTube,
+        Self::Bilibili,
+        Self::Xiaohongshu,
+        Self::WeChatChannels,
+    ];
 
     fn key(self) -> &'static str {
         match self {
@@ -73,10 +80,44 @@ impl CoverSafeZone {
 
     pub(crate) fn save(self) {
         crate::store::set_store_setting(STORE_SECTION, "safe_zone", self.key().into());
+        if self != Self::Off {
+            crate::store::set_store_setting(STORE_SECTION, "last_safe_zone", self.key().into());
+        }
     }
 
+    pub(crate) fn last_platform() -> Self {
+        crate::store::store_string(STORE_SECTION, "last_safe_zone")
+            .and_then(|key| Self::PLATFORMS.into_iter().find(|value| value.key() == key))
+            .unwrap_or_else(|| {
+                if crate::i18n::current() == crate::i18n::Locale::ZhCn {
+                    Self::Bilibili
+                } else {
+                    Self::YouTube
+                }
+            })
+    }
+
+    pub(crate) fn is_enabled(self) -> bool {
+        self != Self::Off
+    }
+
+    pub(crate) fn toggle() -> Self {
+        let next = if Self::load().is_enabled() {
+            Self::Off
+        } else {
+            Self::last_platform()
+        };
+        next.save();
+        next
+    }
+
+    #[cfg(test)]
     pub(crate) fn all() -> [Self; 5] {
         Self::ALL
+    }
+
+    pub(crate) fn platforms() -> [Self; 4] {
+        Self::PLATFORMS
     }
 
     pub(crate) fn label(self) -> &'static str {
@@ -102,7 +143,7 @@ impl CoverSafeZone {
     /// Safe outer margins `(mx, my)` used as magnetic snap lines when dragging.
     pub(crate) fn margins(self) -> Option<(f64, f64)> {
         match self {
-            Self::Off => Some((0.05, 0.06)),
+            Self::Off => None,
             Self::YouTube => Some((0.05, 0.06)),
             Self::Bilibili => Some((0.05, 0.06)),
             Self::Xiaohongshu => Some((0.07, 0.09)),
@@ -215,173 +256,6 @@ impl CoverSafeZone {
     }
 }
 
-/// Export format & target dimensions for cover stills across major video platforms.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum CoverExportPreset {
-    #[default]
-    ProjectPng,
-    YouTubeJpg,
-    BilibiliPng,
-    XiaohongshuPng,
-    WeChatFeedPng,
-    WeChatSquarePng,
-}
-
-impl CoverExportPreset {
-    const ALL: [Self; 6] = [
-        Self::ProjectPng,
-        Self::YouTubeJpg,
-        Self::BilibiliPng,
-        Self::XiaohongshuPng,
-        Self::WeChatFeedPng,
-        Self::WeChatSquarePng,
-    ];
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::ProjectPng => "project_png",
-            Self::YouTubeJpg => "youtube_jpg",
-            Self::BilibiliPng => "bilibili_png",
-            Self::XiaohongshuPng => "xiaohongshu_png",
-            Self::WeChatFeedPng => "wechat_feed_png",
-            Self::WeChatSquarePng => "wechat_square_png",
-        }
-    }
-
-    pub(crate) fn load() -> Self {
-        crate::store::store_string(STORE_SECTION, "export_preset")
-            .and_then(|key| Self::ALL.into_iter().find(|value| value.key() == key))
-            .unwrap_or_default()
-    }
-
-    pub(crate) fn save(self) {
-        crate::store::set_store_setting(STORE_SECTION, "export_preset", self.key().into());
-    }
-
-    pub(crate) fn all() -> [Self; 6] {
-        Self::ALL
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::ProjectPng => tr::editor::cover_templates::export_project(),
-            Self::YouTubeJpg => tr::editor::cover_templates::export_youtube(),
-            Self::BilibiliPng => tr::editor::cover_templates::export_bilibili(),
-            Self::XiaohongshuPng => tr::editor::cover_templates::export_xiaohongshu(),
-            Self::WeChatFeedPng => tr::editor::cover_templates::export_wechat_feed(),
-            Self::WeChatSquarePng => tr::editor::cover_templates::export_wechat_square(),
-        }
-    }
-
-    pub(crate) fn extension(self) -> &'static str {
-        match self {
-            Self::YouTubeJpg => "jpg",
-            _ => "png",
-        }
-    }
-
-    pub(crate) fn default_filename(self, role: cap_project::TitleCardRole) -> &'static str {
-        match (role, self) {
-            (cap_project::TitleCardRole::Outro, Self::ProjectPng) => "outro.png",
-            (_, Self::ProjectPng) => "cover.png",
-            (_, Self::YouTubeJpg) => "cover-youtube-1280x720.jpg",
-            (_, Self::BilibiliPng) => "cover-bilibili-1146x717.png",
-            (_, Self::XiaohongshuPng) => "cover-xiaohongshu-1080x1440.png",
-            (_, Self::WeChatFeedPng) => "cover-wechat-1080x1260.png",
-            (_, Self::WeChatSquarePng) => "cover-wechat-1080x1080.png",
-        }
-    }
-
-    pub(crate) fn target_dimensions(self) -> Option<(u32, u32)> {
-        match self {
-            Self::ProjectPng => None,
-            Self::YouTubeJpg => Some((1280, 720)),
-            Self::BilibiliPng => Some((1146, 717)),
-            Self::XiaohongshuPng => Some((1080, 1440)),
-            Self::WeChatFeedPng => Some((1080, 1260)),
-            Self::WeChatSquarePng => Some((1080, 1080)),
-        }
-    }
-
-    /// Native render aspect ratio and resolution base to render cleanly before
-    /// any final center-crop/encoding.
-    pub(crate) fn render_aspect_and_base(self) -> Option<(cap_project::AspectRatio, XY<u32>)> {
-        match self {
-            Self::ProjectPng => None,
-            Self::YouTubeJpg => Some((cap_project::AspectRatio::Wide, XY::new(1280, 720))),
-            Self::BilibiliPng => Some((cap_project::AspectRatio::Wide, XY::new(1920, 1080))),
-            Self::XiaohongshuPng => Some((cap_project::AspectRatio::Tall, XY::new(1080, 1440))),
-            Self::WeChatFeedPng => Some((cap_project::AspectRatio::Tall, XY::new(1080, 1440))),
-            Self::WeChatSquarePng => Some((cap_project::AspectRatio::Square, XY::new(1080, 1080))),
-        }
-    }
-}
-
-const YOUTUBE_MAX_BYTES: usize = 1_950_000;
-
-/// Converts a rendered still PNG into the selected platform cover bytes,
-/// applying center-crop + Lanczos3 resize and YouTube's <2 MB JPEG cap.
-pub(crate) fn encode_cover_export(
-    png_bytes: Vec<u8>,
-    width: u32,
-    height: u32,
-    preset: CoverExportPreset,
-) -> Result<(Vec<u8>, u32, u32), String> {
-    let Some((target_w, target_h)) = preset.target_dimensions() else {
-        return Ok((png_bytes, width, height));
-    };
-    let decoded = image::load_from_memory(&png_bytes).map_err(|error| error.to_string())?;
-    let (src_w, src_h) = (decoded.width().max(1), decoded.height().max(1));
-    let src_aspect = f64::from(src_w) / f64::from(src_h);
-    let dst_aspect = f64::from(target_w) / f64::from(target_h);
-    let cropped = if (src_aspect - dst_aspect).abs() > 0.002 {
-        if src_aspect > dst_aspect {
-            let crop_w = ((f64::from(src_h) * dst_aspect).round() as u32).clamp(1, src_w);
-            let x = (src_w - crop_w) / 2;
-            decoded.crop_imm(x, 0, crop_w, src_h)
-        } else {
-            let crop_h = ((f64::from(src_w) / dst_aspect).round() as u32).clamp(1, src_h);
-            let y = (src_h - crop_h) / 2;
-            decoded.crop_imm(0, y, src_w, crop_h)
-        }
-    } else {
-        decoded
-    };
-    let resized = if cropped.width() != target_w || cropped.height() != target_h {
-        cropped.resize_exact(target_w, target_h, image::imageops::FilterType::Lanczos3)
-    } else {
-        cropped
-    };
-    if preset == CoverExportPreset::YouTubeJpg {
-        let rgb = resized.to_rgb8();
-        let mut best = Vec::new();
-        for quality in [92_u8, 86, 80, 74, 68, 60, 52] {
-            let mut out = Vec::new();
-            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
-            encoder
-                .encode_image(&rgb)
-                .map_err(|error| error.to_string())?;
-            best = out;
-            if best.len() <= YOUTUBE_MAX_BYTES {
-                break;
-            }
-        }
-        return Ok((best, target_w, target_h));
-    }
-    let rgba = resized.to_rgba8();
-    let mut out = Vec::new();
-    let encoder = image::codecs::png::PngEncoder::new(&mut out);
-    image::ImageEncoder::write_image(
-        encoder,
-        rgba.as_raw(),
-        target_w,
-        target_h,
-        image::ExtendedColorType::Rgba8,
-    )
-    .map_err(|error| error.to_string())?;
-    Ok((out, target_w, target_h))
-}
-
 /// How a generated cover is made: a plain background under our own layers,
 /// or one finished image with the title and person painted in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -455,49 +329,802 @@ impl CoverMode {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SilkPreset {
+    pub id: &'static str,
+    name: fn() -> &'static str,
+    pub stops: [u32; 5],
+    pub is_dark: bool,
+    pub direction: f32,
+    pub flow_scale: f32,
+    pub flow_strength: f32,
+    pub curvature: f32,
+    pub relief: f32,
+    pub light: f32,
+    pub shade: f32,
+    pub grain: f32,
+    pub seed: u32,
+}
+
+impl SilkPreset {
+    pub(crate) fn label(&self) -> &'static str {
+        (self.name)()
+    }
+
+    pub(crate) fn to_config(&self) -> cap_project::AnimatedGradientConfig {
+        let color_stops = self
+            .stops
+            .iter()
+            .enumerate()
+            .map(|(i, hex)| cap_project::AnimatedGradientStop {
+                color: [
+                    ((hex >> 16) & 0xFF) as u16,
+                    ((hex >> 8) & 0xFF) as u16,
+                    (hex & 0xFF) as u16,
+                ],
+                position: (i as f32) * 25.0,
+            })
+            .collect();
+        cap_project::AnimatedGradientConfig {
+            color_stops,
+            direction: self.direction,
+            flow_scale: self.flow_scale,
+            flow_strength: self.flow_strength,
+            curvature: self.curvature,
+            detail: 2.0,
+            relief: self.relief,
+            light: self.light,
+            shade: self.shade,
+            ripples: 100.0,
+            grain_amount: self.grain,
+            grain_size: 1.0,
+            exposure: 0.0,
+            contrast: if self.is_dark { 102.0 } else { 101.0 },
+            vibrance: 100.0,
+            motion_speed: 0.0,
+            seed: self.seed,
+        }
+        .normalized()
+    }
+
+    pub(crate) fn preview_hex(&self) -> (u32, u32, u32) {
+        (self.stops[0], self.stops[2], self.stops[4])
+    }
+}
+
+pub(crate) const SILK_PRESETS: &[SilkPreset] = &[
+    SilkPreset {
+        id: "studio_obsidian",
+        name: tr::editor::cover_templates::silk_studio_obsidian,
+        stops: [0x111214, 0x17181C, 0x1E2026, 0x15161A, 0x0C0D0F],
+        is_dark: true,
+        direction: 135.0,
+        flow_scale: 0.85,
+        flow_strength: 22.0,
+        curvature: 42.0,
+        relief: 8.0,
+        light: 4.0,
+        shade: 18.0,
+        grain: 1.5,
+        seed: 3,
+    },
+    SilkPreset {
+        id: "studio_slate",
+        name: tr::editor::cover_templates::silk_studio_slate,
+        stops: [0x14171C, 0x1D222B, 0x262D38, 0x1B2028, 0x0F1216],
+        is_dark: true,
+        direction: 125.0,
+        flow_scale: 0.85,
+        flow_strength: 24.0,
+        curvature: 40.0,
+        relief: 9.0,
+        light: 4.0,
+        shade: 18.0,
+        grain: 1.5,
+        seed: 7,
+    },
+    SilkPreset {
+        id: "studio_warm",
+        name: tr::editor::cover_templates::silk_studio_warm,
+        stops: [0x171412, 0x221C18, 0x2D241E, 0x1E1915, 0x110E0C],
+        is_dark: true,
+        direction: 140.0,
+        flow_scale: 0.85,
+        flow_strength: 22.0,
+        curvature: 38.0,
+        relief: 8.0,
+        light: 4.0,
+        shade: 16.0,
+        grain: 1.5,
+        seed: 12,
+    },
+    SilkPreset {
+        id: "apple_silver",
+        name: tr::editor::cover_templates::silk_apple_silver,
+        stops: [0xF7F7F8, 0xEFEFF1, 0xE6E7EB, 0xF2F2F4, 0xFAFAFB],
+        is_dark: false,
+        direction: 135.0,
+        flow_scale: 0.8,
+        flow_strength: 16.0,
+        curvature: 30.0,
+        relief: 6.0,
+        light: 2.0,
+        shade: 8.0,
+        grain: 0.0,
+        seed: 17,
+    },
+    SilkPreset {
+        id: "warm_paper",
+        name: tr::editor::cover_templates::silk_warm_paper,
+        stops: [0xF6F1E7, 0xEFE8DA, 0xE7DEC9, 0xF1EBDF, 0xFAF7F1],
+        is_dark: false,
+        direction: 120.0,
+        flow_scale: 0.8,
+        flow_strength: 18.0,
+        curvature: 32.0,
+        relief: 6.0,
+        light: 2.0,
+        shade: 8.0,
+        grain: 2.0,
+        seed: 21,
+    },
+    SilkPreset {
+        id: "mist_grey",
+        name: tr::editor::cover_templates::silk_mist_grey,
+        stops: [0xE8E9EC, 0xDCDDE2, 0xD2D4DA, 0xE2E3E7, 0xF0F1F3],
+        is_dark: false,
+        direction: 130.0,
+        flow_scale: 0.8,
+        flow_strength: 18.0,
+        curvature: 32.0,
+        relief: 6.0,
+        light: 2.0,
+        shade: 9.0,
+        grain: 1.0,
+        seed: 27,
+    },
+    SilkPreset {
+        id: "editorial_yellow",
+        name: tr::editor::cover_templates::silk_editorial_yellow,
+        stops: [0xF5C518, 0xF2BE0F, 0xE5AD08, 0xF4C214, 0xFAD34B],
+        is_dark: false,
+        direction: 135.0,
+        flow_scale: 0.8,
+        flow_strength: 18.0,
+        curvature: 34.0,
+        relief: 6.0,
+        light: 2.0,
+        shade: 8.0,
+        grain: 0.5,
+        seed: 31,
+    },
+    SilkPreset {
+        id: "deep_navy",
+        name: tr::editor::cover_templates::silk_deep_navy,
+        stops: [0x0A192F, 0x0F2544, 0x16345E, 0x0D203B, 0x071222],
+        is_dark: true,
+        direction: 135.0,
+        flow_scale: 0.85,
+        flow_strength: 26.0,
+        curvature: 42.0,
+        relief: 10.0,
+        light: 4.0,
+        shade: 18.0,
+        grain: 1.0,
+        seed: 37,
+    },
+    SilkPreset {
+        id: "forest_green",
+        name: tr::editor::cover_templates::silk_forest_green,
+        stops: [0x0B241D, 0x103329, 0x174538, 0x0E2B23, 0x071A14],
+        is_dark: true,
+        direction: 125.0,
+        flow_scale: 0.85,
+        flow_strength: 24.0,
+        curvature: 40.0,
+        relief: 10.0,
+        light: 4.0,
+        shade: 18.0,
+        grain: 1.0,
+        seed: 41,
+    },
+    SilkPreset {
+        id: "crimson_dark",
+        name: tr::editor::cover_templates::silk_crimson_dark,
+        stops: [0x24090B, 0x3A0E12, 0x54161B, 0x2E0B0E, 0x180507],
+        is_dark: true,
+        direction: 130.0,
+        flow_scale: 0.85,
+        flow_strength: 26.0,
+        curvature: 42.0,
+        relief: 12.0,
+        light: 4.0,
+        shade: 20.0,
+        grain: 1.5,
+        seed: 47,
+    },
+    SilkPreset {
+        id: "bronze_dark",
+        name: tr::editor::cover_templates::silk_bronze_dark,
+        stops: [0x14120F, 0x211C14, 0x332A1C, 0x1C1811, 0x0D0B09],
+        is_dark: true,
+        direction: 135.0,
+        flow_scale: 0.85,
+        flow_strength: 24.0,
+        curvature: 40.0,
+        relief: 10.0,
+        light: 4.0,
+        shade: 18.0,
+        grain: 1.5,
+        seed: 53,
+    },
+    SilkPreset {
+        id: "olive_studio",
+        name: tr::editor::cover_templates::silk_olive_studio,
+        stops: [0x171A15, 0x22271F, 0x2E352A, 0x1D211A, 0x10120E],
+        is_dark: true,
+        direction: 140.0,
+        flow_scale: 0.85,
+        flow_strength: 22.0,
+        curvature: 38.0,
+        relief: 8.0,
+        light: 3.0,
+        shade: 16.0,
+        grain: 1.5,
+        seed: 61,
+    },
+];
+
+pub(crate) fn silk_preset(id: &str) -> &'static SilkPreset {
+    SILK_PRESETS
+        .iter()
+        .find(|p| p.id == id)
+        .unwrap_or(&SILK_PRESETS[0])
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct MoodPalette {
+    pub id: &'static str,
+    name: fn() -> &'static str,
+    pub silk_id: &'static str,
+    pub swatch_a: &'static str,
+    pub swatch_b: &'static str,
+    pub ink: &'static str,
+    pub sub: &'static str,
+    pub accent: &'static str,
+    pub accent_ink: &'static str,
+    pub is_dark: bool,
+}
+
+impl MoodPalette {
+    pub(crate) fn label(&self) -> &'static str {
+        (self.name)()
+    }
+}
+
+pub(crate) const MOOD_PALETTES: &[MoodPalette] = &[
+    MoodPalette {
+        id: "mkbhd_orange",
+        name: tr::editor::cover_templates::mood_mkbhd_orange,
+        silk_id: "studio_obsidian",
+        swatch_a: "#111214",
+        swatch_b: "#FF5A1F",
+        ink: "#FFFFFF",
+        sub: "#CBD5E1",
+        accent: "#FF5A1F",
+        accent_ink: "#FFFFFF",
+        is_dark: true,
+    },
+    MoodPalette {
+        id: "hetongxue_white",
+        name: tr::editor::cover_templates::mood_hetongxue_white,
+        silk_id: "apple_silver",
+        swatch_a: "#F5F5F7",
+        swatch_b: "#0066FF",
+        ink: "#111318",
+        sub: "#525866",
+        accent: "#0066FF",
+        accent_ink: "#FFFFFF",
+        is_dark: false,
+    },
+    MoodPalette {
+        id: "xiaolin_yellow",
+        name: tr::editor::cover_templates::mood_xiaolin_yellow,
+        silk_id: "editorial_yellow",
+        swatch_a: "#F5C518",
+        swatch_b: "#111111",
+        ink: "#111111",
+        sub: "#27272A",
+        accent: "#111111",
+        accent_ink: "#F5C518",
+        is_dark: false,
+    },
+    MoodPalette {
+        id: "obsidian_gold",
+        name: tr::editor::cover_templates::mood_obsidian_gold,
+        silk_id: "bronze_dark",
+        swatch_a: "#14120F",
+        swatch_b: "#E2B75B",
+        ink: "#FAF7F0",
+        sub: "#D4C5AA",
+        accent: "#E2B75B",
+        accent_ink: "#14120F",
+        is_dark: true,
+    },
+    MoodPalette {
+        id: "johnny_paper",
+        name: tr::editor::cover_templates::mood_johnny_paper,
+        silk_id: "warm_paper",
+        swatch_a: "#F6F1E7",
+        swatch_b: "#C82829",
+        ink: "#181614",
+        sub: "#57534E",
+        accent: "#C82829",
+        accent_ink: "#FFFFFF",
+        is_dark: false,
+    },
+    MoodPalette {
+        id: "tech_navy",
+        name: tr::editor::cover_templates::mood_tech_navy,
+        silk_id: "deep_navy",
+        swatch_a: "#0A192F",
+        swatch_b: "#38BDF8",
+        ink: "#FFFFFF",
+        sub: "#BAE6FD",
+        accent: "#0EA5E9",
+        accent_ink: "#FFFFFF",
+        is_dark: true,
+    },
+    MoodPalette {
+        id: "finance_green",
+        name: tr::editor::cover_templates::mood_finance_green,
+        silk_id: "forest_green",
+        swatch_a: "#0B241D",
+        swatch_b: "#EAB308",
+        ink: "#F7F5EE",
+        sub: "#A7F3D0",
+        accent: "#EAB308",
+        accent_ink: "#0B241D",
+        is_dark: true,
+    },
+    MoodPalette {
+        id: "cinema_crimson",
+        name: tr::editor::cover_templates::mood_cinema_crimson,
+        silk_id: "crimson_dark",
+        swatch_a: "#24090B",
+        swatch_b: "#F5C518",
+        ink: "#FFFFFF",
+        sub: "#FECACA",
+        accent: "#F5C518",
+        accent_ink: "#180507",
+        is_dark: true,
+    },
+];
+
+pub(crate) const SOLID_SWATCHES: &[&str] = &[
+    "#111214", "#1A1D24", "#0A192F", "#0B241D", "#B91C1C", "#F5C518", "#F6F1E7", "#F4F4F6",
+];
+
+fn rgb_luminance(r: u8, g: u8, b: u8) -> f32 {
+    (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.0
+}
+
+pub(crate) fn hex_luminance(hex: &str) -> f32 {
+    let raw = hex.trim().trim_start_matches('#');
+    let value = if raw.len() == 3 {
+        let mut expanded = String::with_capacity(6);
+        for ch in raw.chars() {
+            expanded.push(ch);
+            expanded.push(ch);
+        }
+        u32::from_str_radix(&expanded, 16).unwrap_or(0x111214)
+    } else {
+        u32::from_str_radix(&raw[..raw.len().min(6)], 16).unwrap_or(0x111214)
+    };
+    rgb_luminance(
+        ((value >> 16) & 0xFF) as u8,
+        ((value >> 8) & 0xFF) as u8,
+        (value & 0xFF) as u8,
+    )
+}
+
+pub(crate) fn hex_is_dark(hex: &str) -> bool {
+    hex_luminance(hex) < 0.45
+}
+
+pub(crate) fn background_is_dark(bg: &TitleCardBackground) -> bool {
+    match bg {
+        TitleCardBackground::Solid { color } => hex_is_dark(color),
+        TitleCardBackground::Gradient { from, to, .. } => {
+            (hex_luminance(from) + hex_luminance(to)) * 0.5 < 0.45
+        }
+        TitleCardBackground::Silk { config } => {
+            if config.color_stops.is_empty() {
+                return true;
+            }
+            let sum: f32 = config
+                .color_stops
+                .iter()
+                .map(|stop| {
+                    rgb_luminance(
+                        stop.color[0].min(255) as u8,
+                        stop.color[1].min(255) as u8,
+                        stop.color[2].min(255) as u8,
+                    )
+                })
+                .sum();
+            sum / (config.color_stops.len() as f32) < 0.45
+        }
+        TitleCardBackground::ProjectImage { dim, scrim, .. } => *dim >= 0.25 || *scrim >= 0.35,
+    }
+}
+
+pub(crate) fn image_bytes_is_dark(bytes: &[u8], dim: f32, scrim: f32) -> bool {
+    let Ok(image) = image::load_from_memory(bytes) else {
+        return true;
+    };
+    let thumb = image.thumbnail_exact(16, 16).to_rgb8();
+    let count = thumb.pixels().len();
+    if count == 0 {
+        return true;
+    }
+    let sum: f32 = thumb
+        .pixels()
+        .map(|p| rgb_luminance(p[0], p[1], p[2]))
+        .sum();
+    let avg = sum / count as f32;
+    let attenuated = avg * (1.0 - dim.clamp(0.0, 0.9)) * (1.0 - scrim.clamp(0.0, 0.9) * 0.45);
+    attenuated < 0.46
+}
+
+pub(crate) fn adapt_cover_text_contrast(card: &mut cap_project::TitleCard, bg_is_dark: bool) {
+    for layer in &mut card.layers {
+        let is_title = matches!(layer.kind, CoverLayerKind::Title { .. });
+        let Some(mut style) = layer.kind.text_style() else {
+            continue;
+        };
+        if let Some(band_hex) = style.band.clone() {
+            let band_lum = hex_luminance(&band_hex);
+            if bg_is_dark && band_lum < 0.14 {
+                style.band = Some("#FFFFFF".into());
+                style.color = "#111318".into();
+            } else if !bg_is_dark && band_lum > 0.86 {
+                style.band = Some("#111318".into());
+                style.color = "#FFFFFF".into();
+            }
+        } else {
+            let text_lum = hex_luminance(&style.color);
+            if bg_is_dark && text_lum < 0.42 {
+                style.color = if is_title { "#FFFFFF" } else { "#E2E8F0" }.into();
+                layer.shadow = Some(layer.shadow.unwrap_or(0.55).max(0.45));
+            } else if !bg_is_dark && text_lum > 0.58 {
+                style.color = if is_title { "#111318" } else { "#475569" }.into();
+                layer.gradient_color = None;
+                layer.glow = None;
+                layer.shadow = None;
+            }
+        }
+        layer.kind.set_text_style(style);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CoverTemplateCategory {
+    #[default]
+    All,
+    Knowledge,
+    TalkingHead,
+    Versus,
+    Editorial,
+    Mine,
+}
+
+impl CoverTemplateCategory {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::All,
+        Self::Knowledge,
+        Self::TalkingHead,
+        Self::Versus,
+        Self::Editorial,
+        Self::Mine,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::All => tr::editor::cover_templates::cat_all(),
+            Self::Knowledge => tr::editor::cover_templates::cat_knowledge(),
+            Self::TalkingHead => tr::editor::cover_templates::cat_talking_head(),
+            Self::Versus => tr::editor::cover_templates::cat_versus(),
+            Self::Editorial => tr::editor::cover_templates::cat_editorial(),
+            Self::Mine => tr::editor::cover_templates::mine(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CoverTemplateBg {
+    pub silk_id: &'static str,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Style {
-    color: &'static str,
-    stroke: Option<&'static str>,
-    band: Option<&'static str>,
+    pub color: &'static str,
+    pub gradient_color: Option<&'static str>,
+    pub stroke: Option<&'static str>,
+    pub stroke_width: Option<f32>,
+    pub band: Option<&'static str>,
+    pub band_opacity: Option<f32>,
+    pub background_style: Option<TextBackgroundStyle>,
+    pub font: Option<&'static str>,
+    pub font_weight: Option<f32>,
+    pub italic: bool,
+    pub align: Option<TextAlign>,
+    pub shadow: Option<f32>,
+    pub glow: Option<f32>,
+    pub letter_spacing: Option<f32>,
+    pub line_height: Option<f32>,
 }
 
 const WHITE_OUTLINE: Style = Style {
-    color: "#FFFFFF",
-    stroke: Some("#111111"),
+    color: "#F7F5F0",
+    gradient_color: None,
+    stroke: None,
+    stroke_width: None,
     band: None,
+    band_opacity: None,
+    background_style: None,
+    font: Some("Noto Sans SC"),
+    font_weight: Some(800.0),
+    italic: false,
+    align: None,
+    shadow: Some(0.55),
+    glow: None,
+    letter_spacing: Some(1.0),
+    line_height: Some(1.18),
 };
 const YELLOW_OUTLINE: Style = Style {
-    color: "#FACC15",
-    stroke: Some("#111111"),
+    color: "#FEF08A",
+    gradient_color: Some("#E5B85B"),
+    stroke: Some("#1C1917"),
+    stroke_width: Some(3.5),
     band: None,
+    band_opacity: None,
+    background_style: None,
+    font: Some("Noto Sans SC"),
+    font_weight: Some(900.0),
+    italic: false,
+    align: None,
+    shadow: Some(0.55),
+    glow: None,
+    letter_spacing: Some(0.5),
+    line_height: Some(1.16),
+};
+const GOLD_GRADIENT: Style = Style {
+    color: "#F5E6C4",
+    gradient_color: Some("#D4A853"),
+    stroke: Some("#1A1612"),
+    stroke_width: Some(2.5),
+    band: None,
+    band_opacity: None,
+    background_style: None,
+    font: Some("Noto Serif SC"),
+    font_weight: Some(800.0),
+    italic: false,
+    align: None,
+    shadow: Some(0.55),
+    glow: Some(0.22),
+    letter_spacing: Some(1.5),
+    line_height: Some(1.2),
 };
 const RED_BAND: Style = Style {
-    color: "#FFFFFF",
+    color: "#FFF8F0",
+    gradient_color: None,
     stroke: None,
-    band: Some("#EF4444"),
+    stroke_width: None,
+    band: Some("#BE3144"),
+    band_opacity: Some(0.95),
+    background_style: Some(TextBackgroundStyle::Pill),
+    font: Some("Noto Sans SC"),
+    font_weight: Some(800.0),
+    italic: false,
+    align: None,
+    shadow: Some(0.28),
+    glow: None,
+    letter_spacing: Some(1.5),
+    line_height: None,
 };
 const YELLOW_BAND: Style = Style {
-    color: "#111111",
+    color: "#15120C",
+    gradient_color: None,
     stroke: None,
-    band: Some("#FACC15"),
+    stroke_width: None,
+    band: Some("#C9A64B"),
+    band_opacity: Some(0.96),
+    background_style: Some(TextBackgroundStyle::Pill),
+    font: Some("Noto Sans SC"),
+    font_weight: Some(800.0),
+    italic: false,
+    align: None,
+    shadow: None,
+    glow: None,
+    letter_spacing: Some(1.5),
+    line_height: None,
 };
 const LIGHT_BAND: Style = Style {
-    color: "#111111",
+    color: "#1A1816",
+    gradient_color: None,
     stroke: None,
-    band: Some("#F8FAFC"),
+    stroke_width: None,
+    band: Some("#F7F5F0"),
+    band_opacity: Some(0.92),
+    background_style: Some(TextBackgroundStyle::Pill),
+    font: Some("Noto Sans SC"),
+    font_weight: Some(700.0),
+    italic: false,
+    align: None,
+    shadow: None,
+    glow: None,
+    letter_spacing: Some(2.0),
+    line_height: None,
+};
+const DARK_PILL: Style = Style {
+    color: "#F5F2EB",
+    gradient_color: None,
+    stroke: None,
+    stroke_width: None,
+    band: Some("#18191C"),
+    band_opacity: Some(0.88),
+    background_style: Some(TextBackgroundStyle::Pill),
+    font: Some("Noto Sans SC"),
+    font_weight: Some(700.0),
+    italic: false,
+    align: None,
+    shadow: None,
+    glow: None,
+    letter_spacing: Some(2.0),
+    line_height: None,
+};
+const HIGHLIGHT_AMBER: Style = Style {
+    color: "#1F1A14",
+    gradient_color: None,
+    stroke: None,
+    stroke_width: None,
+    band: Some("#F3D98B"),
+    band_opacity: Some(0.94),
+    background_style: Some(TextBackgroundStyle::Highlight),
+    font: Some("Noto Sans SC"),
+    font_weight: Some(800.0),
+    italic: false,
+    align: Some(TextAlign::Left),
+    shadow: None,
+    glow: None,
+    letter_spacing: Some(0.5),
+    line_height: Some(1.24),
 };
 const CYAN_OUTLINE: Style = Style {
-    color: "#38BDF8",
-    stroke: Some("#0F172A"),
+    color: "#E0F2FE",
+    gradient_color: Some("#4CC9F0"),
+    stroke: None,
+    stroke_width: None,
     band: None,
+    band_opacity: None,
+    background_style: None,
+    font: Some("Smiley Sans"),
+    font_weight: Some(800.0),
+    italic: false,
+    align: None,
+    shadow: Some(0.5),
+    glow: Some(0.3),
+    letter_spacing: Some(1.5),
+    line_height: Some(1.18),
+};
+const WENKAI_INK: Style = Style {
+    color: "#1F1A14",
+    gradient_color: None,
+    stroke: None,
+    stroke_width: None,
+    band: None,
+    band_opacity: None,
+    background_style: None,
+    font: Some("LXGW WenKai Lite"),
+    font_weight: Some(700.0),
+    italic: false,
+    align: Some(TextAlign::Center),
+    shadow: None,
+    glow: None,
+    letter_spacing: Some(2.0),
+    line_height: Some(1.28),
+};
+const WENKAI_CREAM: Style = Style {
+    color: "#F5EFE6",
+    gradient_color: None,
+    stroke: None,
+    stroke_width: None,
+    band: None,
+    band_opacity: None,
+    background_style: None,
+    font: Some("LXGW WenKai Lite"),
+    font_weight: Some(700.0),
+    italic: false,
+    align: Some(TextAlign::Center),
+    shadow: Some(0.45),
+    glow: None,
+    letter_spacing: Some(1.5),
+    line_height: Some(1.25),
+};
+const SERIF_MAGAZINE: Style = Style {
+    color: "#1A1816",
+    gradient_color: None,
+    stroke: None,
+    stroke_width: None,
+    band: None,
+    band_opacity: None,
+    background_style: None,
+    font: Some("Noto Serif SC"),
+    font_weight: Some(800.0),
+    italic: false,
+    align: Some(TextAlign::Left),
+    shadow: None,
+    glow: None,
+    letter_spacing: Some(1.0),
+    line_height: Some(1.22),
+};
+const SMILEY_PUNCH: Style = Style {
+    color: "#FFF8F0",
+    gradient_color: Some("#F2C49A"),
+    stroke: Some("#1F1210"),
+    stroke_width: Some(3.5),
+    band: None,
+    band_opacity: None,
+    background_style: None,
+    font: Some("Smiley Sans"),
+    font_weight: Some(800.0),
+    italic: false,
+    align: None,
+    shadow: Some(0.55),
+    glow: Some(0.18),
+    letter_spacing: Some(2.0),
+    line_height: Some(1.14),
+};
+const SUB_LIGHT: Style = Style {
+    color: "#DDD8CE",
+    gradient_color: None,
+    stroke: None,
+    stroke_width: None,
+    band: None,
+    band_opacity: None,
+    background_style: None,
+    font: Some("Noto Sans SC"),
+    font_weight: Some(500.0),
+    italic: false,
+    align: None,
+    shadow: Some(0.3),
+    glow: None,
+    letter_spacing: Some(2.5),
+    line_height: Some(1.25),
+};
+const SUB_DARK: Style = Style {
+    color: "#635E53",
+    gradient_color: None,
+    stroke: None,
+    stroke_width: None,
+    band: None,
+    band_opacity: None,
+    background_style: None,
+    font: Some("Noto Serif SC"),
+    font_weight: Some(500.0),
+    italic: false,
+    align: None,
+    shadow: None,
+    glow: None,
+    letter_spacing: Some(3.0),
+    line_height: Some(1.25),
 };
 
 #[derive(Clone, Copy)]
 enum Slot {
     Title(Style),
     Text(&'static str, Style),
-    /// A person standing on the bottom edge, `height` of the card tall.
     Person {
         side: TitleCardSubjectSide,
         expression: Expression,
@@ -505,7 +1132,6 @@ enum Slot {
     Sticker(&'static str),
 }
 
-/// (centre x, centre y, width, height), all shares of the card.
 type Box4 = (f64, f64, f64, f64);
 
 #[derive(Clone, Copy)]
@@ -515,8 +1141,24 @@ struct TemplateLayer {
     slot: Slot,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TemplatePreviewItem {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub fill: &'static str,
+    pub is_person: bool,
+    pub is_pill: bool,
+    pub is_title: bool,
+    pub sample: Option<&'static str>,
+    pub text_color: &'static str,
+}
+
 pub(crate) struct CoverTemplate {
     pub id: &'static str,
+    pub category: CoverTemplateCategory,
+    pub bg: CoverTemplateBg,
     name: fn() -> &'static str,
     layers: &'static [TemplateLayer],
 }
@@ -531,10 +1173,73 @@ impl CoverTemplate {
             .iter()
             .any(|layer| matches!(layer.slot, Slot::Person { .. }))
     }
+
+    pub(crate) fn preview_items(&self, tall: bool) -> Vec<TemplatePreviewItem> {
+        self.layers
+            .iter()
+            .map(|item| {
+                let b = if tall { item.tall } else { item.wide };
+                match item.slot {
+                    Slot::Title(style) => TemplatePreviewItem {
+                        x: b.0 as f32,
+                        y: b.1 as f32,
+                        w: b.2 as f32,
+                        h: b.3 as f32,
+                        fill: style.band.unwrap_or("transparent"),
+                        is_person: false,
+                        is_pill: style.band.is_some(),
+                        is_title: true,
+                        sample: Some("主标题"),
+                        text_color: style.color,
+                    },
+                    Slot::Text(text, style) => TemplatePreviewItem {
+                        x: b.0 as f32,
+                        y: b.1 as f32,
+                        w: b.2 as f32,
+                        h: b.3 as f32,
+                        fill: style.band.unwrap_or("transparent"),
+                        is_person: false,
+                        is_pill: style.band.is_some(),
+                        is_title: false,
+                        sample: Some(text),
+                        text_color: style.color,
+                    },
+                    Slot::Person { .. } => TemplatePreviewItem {
+                        x: b.0 as f32,
+                        y: 1.0 - (b.3 as f32).min(0.86) * 0.5,
+                        w: if tall { 0.34 } else { 0.24 },
+                        h: (b.3 as f32).min(0.86),
+                        fill: "#94A3B8",
+                        is_person: true,
+                        is_pill: false,
+                        is_title: false,
+                        sample: None,
+                        text_color: "#FFFFFF",
+                    },
+                    Slot::Sticker(_) => TemplatePreviewItem {
+                        x: b.0 as f32,
+                        y: b.1 as f32,
+                        w: 0.10,
+                        h: 0.16,
+                        fill: "#EF4444",
+                        is_person: false,
+                        is_pill: true,
+                        is_title: false,
+                        sample: Some("?"),
+                        text_color: "#FFFFFF",
+                    },
+                }
+            })
+            .collect()
+    }
 }
 
 const fn layer(wide: Box4, tall: Box4, slot: Slot) -> TemplateLayer {
     TemplateLayer { wide, tall, slot }
+}
+
+const fn bg(silk_id: &'static str) -> CoverTemplateBg {
+    CoverTemplateBg { silk_id }
 }
 
 pub(crate) const HERO_CENTER: &str = "hero_center";
@@ -543,19 +1248,82 @@ pub(crate) const TITLE_LEFT_PERSON_RIGHT: &str = "title_left_person_right";
 pub(crate) static TEMPLATES: &[CoverTemplate] = &[
     CoverTemplate {
         id: HERO_CENTER,
+        category: CoverTemplateCategory::Knowledge,
+        bg: bg("studio_obsidian"),
         name: tr::editor::cover_templates::hero_center,
         layers: &[layer(
-            (0.5, 0.45, 0.82, 0.34),
-            (0.5, 0.44, 0.84, 0.28),
+            (0.5, 0.48, 0.84, 0.34),
+            (0.5, 0.46, 0.84, 0.28),
             Slot::Title(WHITE_OUTLINE),
         )],
     },
     CoverTemplate {
+        id: "big_number",
+        category: CoverTemplateCategory::Knowledge,
+        bg: bg("bronze_dark"),
+        name: tr::editor::cover_templates::big_number,
+        layers: &[
+            layer(
+                (0.5, 0.30, 0.42, 0.16),
+                (0.5, 0.30, 0.72, 0.14),
+                Slot::Text("3 个关键", YELLOW_BAND),
+            ),
+            layer(
+                (0.5, 0.58, 0.84, 0.26),
+                (0.5, 0.54, 0.84, 0.22),
+                Slot::Title(GOLD_GRADIENT),
+            ),
+        ],
+    },
+    CoverTemplate {
+        id: "editorial_tag",
+        category: CoverTemplateCategory::Knowledge,
+        bg: bg("deep_navy"),
+        name: tr::editor::cover_templates::editorial_tag,
+        layers: &[
+            layer(
+                (0.5, 0.22, 0.28, 0.09),
+                (0.5, 0.24, 0.50, 0.075),
+                Slot::Text("实测干货", LIGHT_BAND),
+            ),
+            layer(
+                (0.5, 0.49, 0.84, 0.30),
+                (0.5, 0.48, 0.84, 0.26),
+                Slot::Title(WHITE_OUTLINE),
+            ),
+            layer(
+                (0.5, 0.73, 0.56, 0.065),
+                (0.5, 0.70, 0.72, 0.06),
+                Slot::Text("看完就能直接上手", SUB_LIGHT),
+            ),
+        ],
+    },
+    CoverTemplate {
+        id: "knowledge_highlight",
+        category: CoverTemplateCategory::Knowledge,
+        bg: bg("editorial_yellow"),
+        name: tr::editor::cover_templates::tpl_highlight,
+        layers: &[
+            layer(
+                (0.24, 0.22, 0.26, 0.09),
+                (0.5, 0.22, 0.50, 0.07),
+                Slot::Text("深度拆解", DARK_PILL),
+            ),
+            layer(
+                (0.50, 0.52, 0.82, 0.32),
+                (0.5, 0.50, 0.84, 0.28),
+                Slot::Title(SERIF_MAGAZINE),
+            ),
+        ],
+    },
+    CoverTemplate {
         id: TITLE_LEFT_PERSON_RIGHT,
+        category: CoverTemplateCategory::TalkingHead,
+        bg: bg("studio_slate"),
         name: tr::editor::cover_templates::title_left_person_right,
         layers: &[
             layer(
-                (0.31, 0.43, 0.52, 0.34),
+                (0.32, 0.44, 0.54, 0.34),
                 (0.5, 0.24, 0.84, 0.22),
                 Slot::Title(YELLOW_OUTLINE),
             ),
@@ -571,10 +1339,12 @@ pub(crate) static TEMPLATES: &[CoverTemplate] = &[
     },
     CoverTemplate {
         id: "title_right_person_left",
+        category: CoverTemplateCategory::TalkingHead,
+        bg: bg("forest_green"),
         name: tr::editor::cover_templates::title_right_person_left,
         layers: &[
             layer(
-                (0.69, 0.41, 0.52, 0.34),
+                (0.68, 0.42, 0.54, 0.34),
                 (0.5, 0.24, 0.84, 0.22),
                 Slot::Title(WHITE_OUTLINE),
             ),
@@ -589,27 +1359,13 @@ pub(crate) static TEMPLATES: &[CoverTemplate] = &[
         ],
     },
     CoverTemplate {
-        id: "big_number",
-        name: tr::editor::cover_templates::big_number,
-        layers: &[
-            layer(
-                (0.5, 0.30, 0.46, 0.34),
-                (0.5, 0.30, 0.76, 0.22),
-                Slot::Text("3 个", YELLOW_BAND),
-            ),
-            layer(
-                (0.5, 0.64, 0.82, 0.22),
-                (0.5, 0.56, 0.84, 0.18),
-                Slot::Title(WHITE_OUTLINE),
-            ),
-        ],
-    },
-    CoverTemplate {
         id: "question",
+        category: CoverTemplateCategory::TalkingHead,
+        bg: bg("crimson_dark"),
         name: tr::editor::cover_templates::question,
         layers: &[
             layer(
-                (0.32, 0.43, 0.54, 0.34),
+                (0.33, 0.44, 0.54, 0.32),
                 (0.5, 0.24, 0.84, 0.22),
                 Slot::Title(RED_BAND),
             ),
@@ -629,50 +1385,187 @@ pub(crate) static TEMPLATES: &[CoverTemplate] = &[
         ],
     },
     CoverTemplate {
-        id: "editorial_tag",
-        name: tr::editor::cover_templates::editorial_tag,
+        id: "talking_warm",
+        category: CoverTemplateCategory::TalkingHead,
+        bg: bg("studio_warm"),
+        name: tr::editor::cover_templates::tpl_talking_warm,
         layers: &[
             layer(
-                (0.5, 0.22, 0.34, 0.11),
-                (0.5, 0.22, 0.56, 0.08),
-                Slot::Text("实测干货", LIGHT_BAND),
+                (0.20, 0.24, 0.26, 0.09),
+                (0.5, 0.14, 0.46, 0.07),
+                Slot::Text("经验复盘", LIGHT_BAND),
             ),
             layer(
-                (0.5, 0.52, 0.82, 0.34),
-                (0.5, 0.48, 0.84, 0.28),
-                Slot::Title(WHITE_OUTLINE),
+                (0.33, 0.52, 0.54, 0.32),
+                (0.5, 0.30, 0.84, 0.22),
+                Slot::Title(WENKAI_CREAM),
+            ),
+            layer(
+                (0.76, 0.5, 0.0, 0.92),
+                (0.5, 0.5, 0.0, 0.52),
+                Slot::Person {
+                    side: TitleCardSubjectSide::Right,
+                    expression: Expression::Smile,
+                },
             ),
         ],
     },
     CoverTemplate {
         id: "versus_hook",
+        category: CoverTemplateCategory::Versus,
+        bg: bg("studio_obsidian"),
         name: tr::editor::cover_templates::versus_hook,
         layers: &[
             layer(
-                (0.5, 0.21, 0.38, 0.12),
-                (0.5, 0.24, 0.62, 0.09),
+                (0.5, 0.21, 0.34, 0.10),
+                (0.5, 0.24, 0.58, 0.08),
                 Slot::Text("实测对比", RED_BAND),
             ),
             layer(
-                (0.5, 0.52, 0.82, 0.34),
+                (0.5, 0.51, 0.84, 0.32),
                 (0.5, 0.49, 0.84, 0.28),
                 Slot::Title(YELLOW_OUTLINE),
             ),
         ],
     },
     CoverTemplate {
+        id: "versus_smiley",
+        category: CoverTemplateCategory::Versus,
+        bg: bg("crimson_dark"),
+        name: tr::editor::cover_templates::tpl_versus_punch,
+        layers: &[
+            layer(
+                (0.5, 0.22, 0.24, 0.10),
+                (0.5, 0.25, 0.44, 0.08),
+                Slot::Text("VS", YELLOW_BAND),
+            ),
+            layer(
+                (0.5, 0.52, 0.86, 0.32),
+                (0.5, 0.50, 0.84, 0.28),
+                Slot::Title(SMILEY_PUNCH),
+            ),
+        ],
+    },
+    CoverTemplate {
+        id: "versus_neon",
+        category: CoverTemplateCategory::Versus,
+        bg: bg("deep_navy"),
+        name: tr::editor::cover_templates::tpl_versus_neon,
+        layers: &[
+            layer(
+                (0.5, 0.22, 0.32, 0.09),
+                (0.5, 0.24, 0.54, 0.07),
+                Slot::Text("硬核测评", LIGHT_BAND),
+            ),
+            layer(
+                (0.5, 0.51, 0.84, 0.32),
+                (0.5, 0.50, 0.84, 0.28),
+                Slot::Title(CYAN_OUTLINE),
+            ),
+        ],
+    },
+    CoverTemplate {
+        id: "versus_verdict",
+        category: CoverTemplateCategory::Versus,
+        bg: bg("studio_slate"),
+        name: tr::editor::cover_templates::tpl_versus_verdict,
+        layers: &[
+            layer(
+                (0.5, 0.22, 0.36, 0.09),
+                (0.5, 0.24, 0.60, 0.075),
+                Slot::Text("结论先说", YELLOW_BAND),
+            ),
+            layer(
+                (0.5, 0.49, 0.84, 0.30),
+                (0.5, 0.48, 0.84, 0.26),
+                Slot::Title(WHITE_OUTLINE),
+            ),
+            layer(
+                (0.5, 0.73, 0.48, 0.065),
+                (0.5, 0.70, 0.66, 0.06),
+                Slot::Text("哪个更值得选", SUB_LIGHT),
+            ),
+        ],
+    },
+    CoverTemplate {
         id: "wechat_square",
+        category: CoverTemplateCategory::Editorial,
+        bg: bg("apple_silver"),
         name: tr::editor::cover_templates::wechat_square,
         layers: &[
             layer(
-                (0.5, 0.26, 0.36, 0.11),
-                (0.5, 0.30, 0.54, 0.08),
-                Slot::Text("建议收藏", YELLOW_BAND),
+                (0.5, 0.26, 0.32, 0.09),
+                (0.5, 0.30, 0.50, 0.075),
+                Slot::Text("建议收藏", DARK_PILL),
             ),
             layer(
-                (0.5, 0.52, 0.52, 0.32),
+                (0.5, 0.52, 0.66, 0.30),
                 (0.5, 0.50, 0.80, 0.26),
-                Slot::Title(CYAN_OUTLINE),
+                Slot::Title(WENKAI_INK),
+            ),
+        ],
+    },
+    CoverTemplate {
+        id: "editorial_wenkai",
+        category: CoverTemplateCategory::Editorial,
+        bg: bg("warm_paper"),
+        name: tr::editor::cover_templates::tpl_wenkai,
+        layers: &[
+            layer(
+                (0.5, 0.23, 0.26, 0.085),
+                (0.5, 0.25, 0.46, 0.07),
+                Slot::Text("随笔笔记", DARK_PILL),
+            ),
+            layer(
+                (0.5, 0.49, 0.80, 0.30),
+                (0.5, 0.48, 0.82, 0.26),
+                Slot::Title(WENKAI_INK),
+            ),
+            layer(
+                (0.5, 0.73, 0.52, 0.065),
+                (0.5, 0.70, 0.68, 0.06),
+                Slot::Text("慢慢讲透一件事", SUB_DARK),
+            ),
+        ],
+    },
+    CoverTemplate {
+        id: "editorial_magazine",
+        category: CoverTemplateCategory::Editorial,
+        bg: bg("apple_silver"),
+        name: tr::editor::cover_templates::tpl_magazine,
+        layers: &[
+            layer(
+                (0.22, 0.22, 0.24, 0.085),
+                (0.5, 0.22, 0.44, 0.07),
+                Slot::Text("ISSUE 01", DARK_PILL),
+            ),
+            layer(
+                (0.5, 0.49, 0.82, 0.32),
+                (0.5, 0.48, 0.84, 0.28),
+                Slot::Title(SERIF_MAGAZINE),
+            ),
+            layer(
+                (0.5, 0.73, 0.58, 0.065),
+                (0.5, 0.70, 0.72, 0.06),
+                Slot::Text("精选洞察与实操", SUB_DARK),
+            ),
+        ],
+    },
+    CoverTemplate {
+        id: "editorial_matcha",
+        category: CoverTemplateCategory::Editorial,
+        bg: bg("mist_grey"),
+        name: tr::editor::cover_templates::tpl_matcha,
+        layers: &[
+            layer(
+                (0.5, 0.24, 0.28, 0.085),
+                (0.5, 0.26, 0.50, 0.07),
+                Slot::Text("清单指南", DARK_PILL),
+            ),
+            layer(
+                (0.5, 0.51, 0.80, 0.30),
+                (0.5, 0.50, 0.82, 0.26),
+                Slot::Title(WENKAI_INK),
             ),
         ],
     },
@@ -695,27 +1588,35 @@ fn pose((x, y, w, h): Box4) -> LayerPose {
     }
 }
 
-fn text_kind(style: Style, content: Option<&str>) -> CoverLayerKind {
-    let (color, stroke, band) = (
-        style.color.to_owned(),
-        style.stroke.map(str::to_owned),
-        style.band.map(str::to_owned),
-    );
-    match content {
+fn build_text_layer(place: Box4, style: Style, content: Option<&str>) -> CoverLayer {
+    let kind = match content {
         Some(content) => CoverLayerKind::Text {
             content: content.to_owned(),
-            color,
-            stroke,
-            band,
-            font: None,
+            color: style.color.to_owned(),
+            stroke: style.stroke.map(str::to_owned),
+            band: style.band.map(str::to_owned),
+            font: style.font.map(str::to_owned),
         },
         None => CoverLayerKind::Title {
-            color,
-            stroke,
-            band,
-            font: None,
+            color: style.color.to_owned(),
+            stroke: style.stroke.map(str::to_owned),
+            band: style.band.map(str::to_owned),
+            font: style.font.map(str::to_owned),
         },
-    }
+    };
+    let mut layer = CoverLayer::new(pose(place), kind);
+    layer.stroke_width = style.stroke_width;
+    layer.band_opacity = style.band_opacity;
+    layer.background_style = style.background_style;
+    layer.font_weight = style.font_weight;
+    layer.italic = style.italic;
+    layer.align = style.align;
+    layer.shadow = style.shadow;
+    layer.glow = style.glow;
+    layer.gradient_color = style.gradient_color.map(str::to_owned);
+    layer.letter_spacing = style.letter_spacing;
+    layer.line_height = style.line_height;
+    layer
 }
 
 /// A picture of `source` pixels `height` tall, centred on `x` and standing
@@ -753,7 +1654,6 @@ fn build_layers(
         let place = if tall { item.tall } else { item.wide };
         match item.slot {
             Slot::Title(style) => {
-                // Without its person the title takes the middle.
                 let place = if skip_person {
                     if tall {
                         TEMPLATES[0].layers[0].tall
@@ -763,13 +1663,10 @@ fn build_layers(
                 } else {
                     place
                 };
-                layers.push(CoverLayer::new(pose(place), text_kind(style, None)));
+                layers.push(build_text_layer(place, style, None));
             }
             Slot::Text(content, style) => {
-                layers.push(CoverLayer::new(
-                    pose(place),
-                    text_kind(style, Some(content)),
-                ));
+                layers.push(build_text_layer(place, style, Some(content)));
             }
             Slot::Person {
                 side, expression, ..
@@ -833,11 +1730,11 @@ fn build_layers(
 }
 
 impl EditorWindow {
-    /// Replaces the card's layers with a template's. The title's words stay.
     pub(crate) fn apply_cover_template(
         &mut self,
         index: usize,
         id: &'static str,
+        keep_background: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -887,7 +1784,23 @@ impl EditorWindow {
                         this.canvas_selection = None;
                         this.update_title_card(index, window, cx, move |segment| {
                             let card = segment.title_card.as_mut().unwrap();
+                            let is_photo =
+                                matches!(card.background, TitleCardBackground::ProjectImage { .. });
                             card.layers = layers;
+                            if keep_background || is_photo {
+                                if let TitleCardBackground::ProjectImage { scrim, .. } =
+                                    &mut card.background
+                                {
+                                    *scrim = (*scrim).max(0.38);
+                                }
+                                let bg_dark = background_is_dark(&card.background);
+                                adapt_cover_text_contrast(card, bg_dark);
+                            } else {
+                                let preset = silk_preset(template.bg.silk_id);
+                                card.background = TitleCardBackground::Silk {
+                                    config: preset.to_config(),
+                                };
+                            }
                             card.kicker.clear();
                             card.subtitle.clear();
                             card.subject = None;
@@ -904,7 +1817,53 @@ impl EditorWindow {
         .detach();
     }
 
-    /// The cover is still as a new card starts: only its centred title.
+    pub(crate) fn apply_cover_mood_palette(
+        &mut self,
+        index: usize,
+        palette: MoodPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_title_card(index, window, cx, move |segment| {
+            let card = segment.title_card.as_mut().unwrap();
+            let preset = silk_preset(palette.silk_id);
+            match &mut card.background {
+                TitleCardBackground::ProjectImage { dim, scrim, .. } => {
+                    *dim = (*dim).max(0.12);
+                    *scrim = (*scrim).max(if palette.is_dark { 0.45 } else { 0.15 });
+                }
+                _ => {
+                    card.background = TitleCardBackground::Silk {
+                        config: preset.to_config(),
+                    };
+                }
+            }
+            for layer in &mut card.layers {
+                let is_title = matches!(layer.kind, CoverLayerKind::Title { .. });
+                if let Some(mut style) = layer.kind.text_style() {
+                    if is_title {
+                        if style.band.is_some() {
+                            style.band = Some(palette.accent.into());
+                            style.color = palette.accent_ink.into();
+                        } else {
+                            style.color = palette.ink.into();
+                            style.stroke = None;
+                            layer.stroke_width = None;
+                            layer.gradient_color = None;
+                            layer.shadow = palette.is_dark.then_some(0.5);
+                        }
+                    } else if style.band.is_some() {
+                        style.band = Some(palette.accent.into());
+                        style.color = palette.accent_ink.into();
+                    } else {
+                        style.color = palette.sub.into();
+                    }
+                    layer.kind.set_text_style(style);
+                }
+            }
+        });
+    }
+
     pub(crate) fn cover_untouched(&self, index: usize) -> bool {
         let Some(card) = self
             .project
@@ -937,7 +1896,6 @@ pub(crate) fn project_output(project: &cap_project::ProjectConfiguration) -> (u3
     }
 }
 
-/// The layers a new card starts with: its title in the middle.
 pub(crate) fn starting_layers(output: (u32, u32)) -> Vec<CoverLayer> {
     let item = TEMPLATES[0].layers[0];
     let place = if portrait(output) {
@@ -948,7 +1906,7 @@ pub(crate) fn starting_layers(output: (u32, u32)) -> Vec<CoverLayer> {
     let Slot::Title(style) = item.slot else {
         return Vec::new();
     };
-    vec![CoverLayer::new(pose(place), text_kind(style, None))]
+    vec![build_text_layer(place, style, None)]
 }
 
 #[cfg(test)]
@@ -1009,48 +1967,76 @@ mod tests {
             let px_h = wechat_frame.h * f64::from(output.1);
             assert!((px_w - px_h).abs() < 1e-6);
         }
+        assert!(CoverSafeZone::Off.margins().is_none());
+        assert_eq!(CoverSafeZone::platforms().len(), 4);
     }
 
     #[test]
-    fn cover_export_presets_produce_exact_dimensions_and_cap_youtube_under_2mb() {
-        let mut source = image::RgbaImage::new(1920, 1080);
-        for (x, y, pixel) in source.enumerate_pixels_mut() {
-            let hash = x.wrapping_mul(2654435761) ^ y.wrapping_mul(2246822519);
-            *pixel = image::Rgba([
-                (hash & 0xff) as u8,
-                ((hash >> 8) & 0xff) as u8,
-                ((hash >> 16) & 0xff) as u8,
-                255,
-            ]);
-        }
-        let mut raw_png = Vec::new();
-        let encoder = image::codecs::png::PngEncoder::new(&mut raw_png);
-        image::ImageEncoder::write_image(
-            encoder,
-            source.as_raw(),
-            1920,
-            1080,
-            image::ExtendedColorType::Rgba8,
-        )
-        .unwrap();
+    fn auto_contrast_flips_black_text_on_dark_and_white_text_on_light() {
+        let mut card = cap_project::TitleCard::new(cap_project::TitleCardRole::Intro);
+        card.background = TitleCardBackground::Solid {
+            color: "#111214".into(),
+        };
+        let mut title = CoverLayer::new(
+            pose((0.5, 0.5, 0.8, 0.3)),
+            CoverLayerKind::Title {
+                color: "#1A1816".into(),
+                stroke: None,
+                band: None,
+                font: None,
+            },
+        );
+        let pill = CoverLayer::new(
+            pose((0.2, 0.2, 0.2, 0.1)),
+            CoverLayerKind::Text {
+                content: "ISSUE 01".into(),
+                color: "#FFFFFF".into(),
+                stroke: None,
+                band: Some("#111111".into()),
+                font: None,
+            },
+        );
+        title.shadow = None;
+        card.layers = vec![title, pill];
 
-        for preset in [
-            CoverExportPreset::YouTubeJpg,
-            CoverExportPreset::BilibiliPng,
-            CoverExportPreset::XiaohongshuPng,
-            CoverExportPreset::WeChatFeedPng,
-            CoverExportPreset::WeChatSquarePng,
-        ] {
-            let (bytes, w, h) = encode_cover_export(raw_png.clone(), 1920, 1080, preset).unwrap();
-            let (expected_w, expected_h) = preset.target_dimensions().unwrap();
-            assert_eq!((w, h), (expected_w, expected_h));
-            let decoded = image::load_from_memory(&bytes).unwrap();
-            assert_eq!(
-                (decoded.width(), decoded.height()),
-                (expected_w, expected_h)
+        adapt_cover_text_contrast(&mut card, true);
+        assert_eq!(card.layers[0].kind.text_style().unwrap().color, "#FFFFFF");
+        assert!(card.layers[0].shadow.unwrap_or(0.0) >= 0.45);
+        assert_eq!(
+            card.layers[1].kind.text_style().unwrap().band.as_deref(),
+            Some("#FFFFFF")
+        );
+        assert_eq!(card.layers[1].kind.text_style().unwrap().color, "#111318");
+
+        adapt_cover_text_contrast(&mut card, false);
+        assert_eq!(card.layers[0].kind.text_style().unwrap().color, "#111318");
+        assert!(card.layers[0].shadow.is_none());
+        assert_eq!(
+            card.layers[1].kind.text_style().unwrap().band.as_deref(),
+            Some("#111318")
+        );
+        assert_eq!(card.layers[1].kind.text_style().unwrap().color, "#FFFFFF");
+    }
+
+    #[test]
+    fn silk_presets_reference_valid_ids_and_templates_fit_bottom_margin() {
+        assert_eq!(SILK_PRESETS.len(), 12);
+        assert_eq!(MOOD_PALETTES.len(), 8);
+        for tpl in TEMPLATES {
+            assert!(
+                SILK_PRESETS.iter().any(|p| p.id == tpl.bg.silk_id),
+                "missing preset {} for template {}",
+                tpl.bg.silk_id,
+                tpl.id
             );
-            if preset == CoverExportPreset::YouTubeJpg {
-                assert!(bytes.len() <= YOUTUBE_MAX_BYTES, "bytes={}", bytes.len());
+            for item in tpl.layers {
+                if !matches!(item.slot, Slot::Person { .. }) {
+                    assert!(
+                        item.wide.1 + item.wide.3 * 0.5 <= 0.80,
+                        "template {} overflows bottom edge",
+                        tpl.id
+                    );
+                }
             }
         }
     }

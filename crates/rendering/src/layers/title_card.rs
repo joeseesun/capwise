@@ -17,11 +17,13 @@ pub(crate) struct TitleCardLayer {
     subject: ImageLayer,
     layer_images: ImageLayer,
     background: TextBackgroundResources,
+    gradient_pipeline: super::background::GradientOrColorPipeline,
+    gradient_bg: Option<wgpu::BindGroup>,
+    silk: Option<Box<super::AnimatedGradientLayer>>,
+    scrim_overlay: Option<wgpu::BindGroup>,
     prepared: Option<(TextSegment, (u32, u32), bool)>,
     text_box: Option<crate::TitleTextFrameBox>,
     accent: bool,
-    /// Tracks 1..=layers carry the cover layers; the card's own texts are on
-    /// track 0. Only set while there are layers.
     layer_tracks: u32,
     visible: bool,
 }
@@ -34,6 +36,10 @@ impl TitleCardLayer {
             subject: ImageLayer::new(device),
             layer_images: ImageLayer::new(device),
             background: TextBackgroundResources::new(device),
+            gradient_pipeline: super::background::GradientOrColorPipeline::new(device),
+            gradient_bg: None,
+            silk: None,
+            scrim_overlay: None,
             prepared: None,
             text_box: None,
             accent: false,
@@ -44,6 +50,12 @@ impl TitleCardLayer {
 
     pub(crate) fn hide(&mut self) {
         self.visible = false;
+    }
+
+    pub(crate) fn render_surface(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(silk) = &mut self.silk {
+            silk.render_surface(encoder);
+        }
     }
 
     pub(crate) fn text_frame_box(&self) -> Option<crate::TitleTextFrameBox> {
@@ -85,6 +97,7 @@ impl TitleCardLayer {
             fit,
             focus,
             dim,
+            ..
         } = &card.background
         {
             self.image
@@ -175,10 +188,78 @@ impl TitleCardLayer {
                     .prepare_exact(&constants.device, &constants.queue, output, &texts);
             }
             self.layer_tracks = card.layers.len() as u32;
-            let color = match &card.background {
-                TitleCardBackground::Solid { color } => parse_color(color),
-                TitleCardBackground::ProjectImage { .. } => parse_color("#111827"),
+            let (color, gradient_bg, scrim_overlay) = match &card.background {
+                TitleCardBackground::Solid { color } => {
+                    self.silk = None;
+                    (parse_color(color), None, None)
+                }
+                TitleCardBackground::Gradient {
+                    from,
+                    to,
+                    angle,
+                    noise,
+                } => {
+                    self.silk = None;
+                    let start = parse_color(from);
+                    let end = parse_color(to);
+                    let uniforms = super::background::GradientOrColorUniforms {
+                        start: [
+                            start[0] * start[3],
+                            start[1] * start[3],
+                            start[2] * start[3],
+                            start[3],
+                        ],
+                        end: [end[0] * end[3], end[1] * end[3], end[2] * end[3], end[3]],
+                        angle: *angle,
+                        noise_intensity: *noise,
+                        noise_scale: 50.0,
+                        ..Default::default()
+                    };
+                    let buffer = uniforms.to_buffer(&constants.device, output);
+                    let group = self
+                        .gradient_pipeline
+                        .bind_group(&constants.device, &buffer);
+                    (start, Some(group), None)
+                }
+                TitleCardBackground::Silk { config } => {
+                    if let Some(silk) = &mut self.silk {
+                        silk.prepare_static(
+                            &constants.device,
+                            &constants.queue,
+                            config.clone(),
+                            output,
+                        );
+                    } else {
+                        self.silk = Some(Box::new(super::AnimatedGradientLayer::new_for_output(
+                            &constants.device,
+                            config.clone(),
+                            output,
+                        )));
+                    }
+                    (parse_color("#111110"), None, None)
+                }
+                TitleCardBackground::ProjectImage {
+                    scrim, scrim_angle, ..
+                } => {
+                    self.silk = None;
+                    let overlay = (*scrim > 0.001).then(|| {
+                        let uniforms = super::background::GradientOrColorUniforms {
+                            start: [0.0, 0.0, 0.0, 0.0],
+                            end: [0.0, 0.0, 0.0, scrim.clamp(0.0, 1.0)],
+                            angle: *scrim_angle,
+                            noise_intensity: 0.0,
+                            noise_scale: 0.0,
+                            ..Default::default()
+                        };
+                        let buffer = uniforms.to_buffer(&constants.device, output);
+                        self.gradient_pipeline
+                            .bind_group(&constants.device, &buffer)
+                    });
+                    (parse_color("#111110"), None, overlay)
+                }
             };
+            self.gradient_bg = gradient_bg;
+            self.scrim_overlay = scrim_overlay;
             let mut rectangles = vec![([0.0, 0.0, output.0 as f32, output.1 as f32], color)];
             let accent = layout.accent.filter(|_| !card.hide_title && !layered_title);
             self.accent = accent.is_some();
@@ -364,6 +445,9 @@ impl TitleCardLayer {
         track: u32,
         output: (u32, u32),
     ) -> Option<PreparedText> {
+        if layer.hidden {
+            return None;
+        }
         let content = match &layer.kind {
             CoverLayerKind::Title { .. } => segment.content.as_str(),
             CoverLayerKind::Text { content, .. } => content.as_str(),
@@ -399,12 +483,11 @@ impl TitleCardLayer {
             center_y + height * 0.5,
         ];
         let lines = content.lines().count().max(1) as f32;
-        let line_height = 1.15;
+        let line_height = layer.line_height.unwrap_or(1.15).clamp(0.9, 2.0);
+        let scale = output.1 as f32 / 1080.0;
         let initial_size = layer
             .font_size
-            .map_or(height / (lines * line_height), |size| {
-                size * output.1 as f32 / 1080.0
-            })
+            .map_or(height / (lines * line_height), |size| size * scale)
             .clamp(4.0, 2000.0)
             .round()
             .max(4.0);
@@ -420,19 +503,19 @@ impl TitleCardLayer {
             }),
             font_family: style.font.clone().unwrap_or_else(|| "Noto Sans SC".into()),
             font_size: initial_size,
-            font_weight: 900.0,
-            italic: false,
+            font_weight: layer.font_weight.unwrap_or(900.0).clamp(100.0, 900.0),
+            italic: layer.italic,
             opacity: pose.opacity.clamp(0.0, 1.0),
-            align: TextAlign::Center,
-            letter_spacing: 0.0,
+            align: layer.align.unwrap_or(TextAlign::Center),
+            letter_spacing: layer.letter_spacing.unwrap_or(0.0).clamp(-8.0, 32.0) * scale,
             line_height,
-            shadow: 0.0,
+            shadow: layer.shadow.unwrap_or(0.0).clamp(0.0, 1.0),
             offset: [0.0; 2],
             scale: 1.0,
             stroke: None,
-            glow: 0.0,
-            gradient_color: None,
-            background_style: TextBackgroundStyle::Box,
+            glow: layer.glow.unwrap_or(0.0).clamp(0.0, 1.0),
+            gradient_color: layer.gradient_color.as_deref().map(parse_color),
+            background_style: layer.background_style.unwrap_or(TextBackgroundStyle::Box),
             wipe: 1.0,
             stagger_in: None,
             stagger_out: None,
@@ -528,8 +611,21 @@ impl TitleCardLayer {
         if !self.visible {
             return;
         }
-        self.background.render(pass, 0);
+        if let Some(silk) = &self.silk {
+            silk.render(pass);
+        } else if let Some(gradient) = &self.gradient_bg {
+            pass.set_pipeline(&self.gradient_pipeline.render_pipeline);
+            pass.set_bind_group(0, gradient, &[]);
+            pass.draw(0..3, 0..1);
+        } else {
+            self.background.render(pass, 0);
+        }
         self.image.render(pass);
+        if let Some(scrim) = &self.scrim_overlay {
+            pass.set_pipeline(&self.gradient_pipeline.render_pipeline);
+            pass.set_bind_group(0, scrim, &[]);
+            pass.draw(0..3, 0..1);
+        }
         self.subject.render(pass);
         if self.accent {
             self.background.render(pass, 1);

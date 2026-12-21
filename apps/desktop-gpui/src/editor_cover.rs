@@ -786,15 +786,11 @@ impl EditorWindow {
                                 let card = segment.title_card.as_mut().unwrap();
                                 card.background = TitleCardBackground::ProjectImage {
                                     path: path.clone(),
-                                    // Fill the canvas: a model that returns a
-                                    // near ratio crops a sliver instead of
-                                    // leaving bars.
                                     fit: TitleCardImageFit::Cover,
                                     focus: XY::new(0.5, 0.5),
-                                    // A finished cover is shown as made; a
-                                    // plain background is dimmed under the
-                                    // card's own title.
                                     dim: 0.0,
+                                    scrim: 0.0,
+                                    scrim_angle: 180.0,
                                 };
                                 card.hide_title = finished;
                                 if finished {
@@ -844,7 +840,7 @@ impl EditorWindow {
                                 } else {
                                     crate::cover_templates::HERO_CENTER
                                 };
-                                this.apply_cover_template(index, template, window, cx);
+                                this.apply_cover_template(index, template, true, window, cx);
                             }
                         }
                     }
@@ -1384,6 +1380,8 @@ mod tests {
             fit: TitleCardImageFit::Contain,
             focus: XY::new(0.5, 0.5),
             dim: 0.25,
+            scrim: 0.0,
+            scrim_angle: 180.0,
         };
         history.record(&project);
         let mut pending = crate::project_save::PendingProjectSave::new(directory.path().into());

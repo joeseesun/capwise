@@ -7333,21 +7333,37 @@ fn open_controls(
     if clean_capture_active(cx) {
         return None;
     }
-    let (x, y) = controls_origin(config);
     let height = if CONTROLS_FIT_TO_ISSUE {
         CONTROLS_BAR_HEIGHT
     } else {
         CONTROLS_HEIGHT
-    };
-    let bounds = Bounds {
-        origin: point(px(x as f32), px(y as f32 + CONTROLS_HEIGHT - height)),
-        size: size(px(CONTROLS_WIDTH), px(height)),
     };
     let display = config
         .target
         .display()
         .or_else(scap_targets::Display::get_containing_cursor)
         .or_else(|| Some(scap_targets::Display::primary()));
+    let main = cx.global::<AppWindows>().main;
+    let capture_scale = main
+        .update(cx, |_, window, _| {
+            f64::from(crate::target_overlay::capture_scale_factor(window))
+        })
+        .unwrap_or(1.);
+    let (origin_x, origin_y) = if let Some((saved_x, saved_bar_y)) =
+        crate::controls_window::saved_position(display.as_ref(), capture_scale)
+    {
+        (
+            saved_x,
+            crate::controls_window::initial_window_y(saved_bar_y, height),
+        )
+    } else {
+        let (x, y) = controls_origin(config);
+        (x, y + f64::from(CONTROLS_HEIGHT - height))
+    };
+    let bounds = Bounds {
+        origin: point(px(origin_x as f32), px(origin_y as f32)),
+        size: size(px(CONTROLS_WIDTH), px(height)),
+    };
     let display_id = gpui_display_id(display.as_ref(), cx);
     let bounds = display_work_area(display.as_ref(), cx)
         .map(|available| fit_window_bounds(bounds, inset_work_area(available)))
@@ -7366,6 +7382,7 @@ fn open_controls(
             // Non-activating panel: clickable without pulling focus from the
             // app being recorded -- the tauri_nspanel behavior.
             kind: WindowKind::PopUp,
+            app_owns_titlebar_drag: true,
             focus: false,
             show: true,
             is_resizable: false,

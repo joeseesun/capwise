@@ -7,20 +7,27 @@
 //! `app_windows`), so the buttons work without pulling focus from whatever is
 //! being recorded.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 
 use gpui::{
-    AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, div, prelude::FluentBuilder as _, px, svg,
+    AppContext as _, Bounds, Context, CursorStyle, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _, px, svg,
 };
+use serde_json::Value;
 
 use crate::i18n::tr;
 use crate::theme::LocaleFont as _;
 use crate::{
+    app_windows::{CONTROLS_BAR_HEIGHT, CONTROLS_HEIGHT},
     feeds::Feeds,
     recording::RecordingMode,
     session::{Phase, RecordingSession},
+    store,
     theme::Theme,
     ui,
 };
@@ -40,6 +47,155 @@ pub struct ControlsWindow {
     /// Repaints the marker button once its acknowledgement has played out.
     _marker_settle: gpui::Task<()>,
     marker_seen: Option<std::time::Instant>,
+    last_saved_position: Option<(f32, f32)>,
+    position_save_generation: Arc<AtomicU64>,
+}
+
+const POSITION_KEY: &str = "controlsWindowPosition";
+const POSITIONS_BY_MONITOR_KEY: &str = "controlsWindowPositionsByMonitorName";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredWindowPosition {
+    x: f64,
+    y: f64,
+    #[serde(default)]
+    display_id: Option<scap_targets::DisplayId>,
+}
+
+/// Normalize window bounds to the bar's own top-left origin so upward growth
+/// for an issue card keeps the saved position unchanged.
+fn bar_origin(bounds: Bounds<Pixels>) -> (f32, f32) {
+    let extra_height = (f32::from(bounds.size.height) - CONTROLS_BAR_HEIGHT).max(0.);
+    (
+        f32::from(bounds.origin.x),
+        f32::from(bounds.origin.y) + extra_height,
+    )
+}
+
+fn window_space(
+    bounds: scap_targets::bounds::LogicalBounds,
+    capture_scale: f64,
+) -> scap_targets::bounds::LogicalBounds {
+    use scap_targets::bounds::{LogicalBounds, LogicalPosition, LogicalSize};
+    LogicalBounds::new(
+        LogicalPosition::new(
+            bounds.position().x() / capture_scale,
+            bounds.position().y() / capture_scale,
+        ),
+        LogicalSize::new(
+            bounds.size().width() / capture_scale,
+            bounds.size().height() / capture_scale,
+        ),
+    )
+}
+
+fn display_contains(display: &scap_targets::Display, x: f64, y: f64, capture_scale: f64) -> bool {
+    display.raw_handle().logical_bounds().is_some_and(|bounds| {
+        window_space(bounds, capture_scale)
+            .contains_point(scap_targets::bounds::LogicalPosition::new(x, y))
+    })
+}
+
+fn display_for_point(x: f64, y: f64, capture_scale: f64) -> Option<scap_targets::Display> {
+    scap_targets::Display::list()
+        .into_iter()
+        .find(|display| display_contains(display, x, y, capture_scale))
+}
+
+fn position_on_monitor_name(name: &str, x: f64, y: f64, capture_scale: f64) -> bool {
+    scap_targets::Display::list().into_iter().any(|display| {
+        display.name().as_deref() == Some(name) && display_contains(&display, x, y, capture_scale)
+    })
+}
+
+fn any_display_contains(x: f64, y: f64, capture_scale: f64) -> bool {
+    scap_targets::Display::list()
+        .into_iter()
+        .any(|display| display_contains(&display, x, y, capture_scale))
+}
+
+pub(crate) fn saved_position(
+    preferred: Option<&scap_targets::Display>,
+    capture_scale: f64,
+) -> Option<(f64, f64)> {
+    let settings = store::store_section(store::GENERAL_SETTINGS);
+    resolve_saved_position(&settings, preferred, capture_scale)
+}
+
+fn resolve_saved_position(
+    settings: &serde_json::Map<String, Value>,
+    preferred: Option<&scap_targets::Display>,
+    capture_scale: f64,
+) -> Option<(f64, f64)> {
+    let parse = |value: &Value| serde_json::from_value::<StoredWindowPosition>(value.clone()).ok();
+    let global = settings.get(POSITION_KEY).and_then(parse);
+
+    let position = match preferred
+        .and_then(|display| display.name())
+        .filter(|name| !name.trim().is_empty())
+    {
+        Some(name) => settings
+            .get(POSITIONS_BY_MONITOR_KEY)
+            .and_then(Value::as_object)
+            .and_then(|map| map.get(&name))
+            .and_then(parse)
+            .filter(|pos| position_on_monitor_name(&name, pos.x, pos.y, capture_scale))
+            .or_else(|| {
+                global.filter(|pos| position_on_monitor_name(&name, pos.x, pos.y, capture_scale))
+            }),
+        None => global.filter(|pos| match &pos.display_id {
+            Some(id) => scap_targets::Display::from_id(id)
+                .is_some_and(|display| display_contains(&display, pos.x, pos.y, capture_scale)),
+            None => any_display_contains(pos.x, pos.y, capture_scale),
+        }),
+    };
+    position.map(|pos| (pos.x, pos.y))
+}
+
+fn persist_controls_position(x: f64, y: f64, capture_scale: f64) {
+    let display = display_for_point(x, y, capture_scale);
+    let position = StoredWindowPosition {
+        x,
+        y,
+        display_id: display.as_ref().map(|display| display.id()),
+    };
+    let Ok(value) = serde_json::to_value(&position) else {
+        return;
+    };
+    store::set_store_setting(store::GENERAL_SETTINGS, POSITION_KEY, value.clone());
+
+    let monitor_name = display
+        .as_ref()
+        .and_then(|display| display.name())
+        .filter(|name| !name.trim().is_empty());
+    if let Some(name) = monitor_name {
+        let mut map = store::store_section(store::GENERAL_SETTINGS)
+            .remove(POSITIONS_BY_MONITOR_KEY)
+            .and_then(|value| match value {
+                Value::Object(map) => Some(map),
+                _ => None,
+            })
+            .unwrap_or_default();
+        map.insert(name, value);
+        store::set_store_setting(
+            store::GENERAL_SETTINGS,
+            POSITIONS_BY_MONITOR_KEY,
+            Value::Object(map),
+        );
+    }
+}
+
+pub(crate) fn initial_window_y(bar_y: f64, window_height: f32) -> f64 {
+    bar_y - f64::from((window_height - CONTROLS_BAR_HEIGHT).max(0.))
+}
+
+fn block_window_drag(this: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    this.cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+        })
 }
 
 /// How long the marker button stays lit after a marker goes in.
@@ -90,6 +246,11 @@ impl ControlsWindow {
             )
         });
 
+        cx.observe_window_bounds(window, |this, window, cx| {
+            this.queue_position_save(window, cx);
+        })
+        .detach();
+
         let mut this = Self {
             session,
             theme,
@@ -102,12 +263,37 @@ impl ControlsWindow {
             issue_room: false,
             _marker_settle: gpui::Task::ready(()),
             marker_seen: None,
+            last_saved_position: Some(bar_origin(window.bounds())),
+            position_save_generation: Arc::new(AtomicU64::new(0)),
         };
         this.ticking_live = this.timer_is_live(cx);
         this._tick = Self::spawn_tick(window, cx);
         // Once the platform window is finished: an issue may already be up.
         cx.defer_in(window, |this, window, cx| this.fit_to_issue(window, cx));
         this
+    }
+
+    fn queue_position_save(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let (x, y) = bar_origin(window.bounds());
+        let capture_scale = f64::from(crate::target_overlay::capture_scale_factor(window));
+        if self
+            .last_saved_position
+            .is_some_and(|(sx, sy)| (sx - x).abs() < 1. && (sy - y).abs() < 1.)
+        {
+            return;
+        }
+        self.last_saved_position = Some((x, y));
+        let generation = self.position_save_generation.fetch_add(1, Ordering::AcqRel) + 1;
+        let generations = self.position_save_generation.clone();
+        let executor = cx.background_executor().clone();
+        cx.background_executor()
+            .spawn(async move {
+                executor.timer(Duration::from_millis(200)).await;
+                if generations.load(Ordering::Acquire) == generation {
+                    persist_controls_position(f64::from(x), f64::from(y), capture_scale);
+                }
+            })
+            .detach();
     }
 
     fn issue(&self, cx: &gpui::App) -> Option<String> {
@@ -199,7 +385,8 @@ impl ControlsWindow {
             .justify_center()
             .rounded(px(8.))
             .when(!disabled, |this| {
-                this.hover(|style| style.bg(Theme::with_alpha(theme.gray_12, 0.06)))
+                block_window_drag(this)
+                    .hover(|style| style.bg(Theme::with_alpha(theme.gray_12, 0.06)))
                     .active(|style| style.bg(Theme::with_alpha(theme.gray_12, 0.10)))
             })
             .child(svg().path(icon).size(px(20.)).text_color(if disabled {
@@ -309,7 +496,8 @@ impl ControlsWindow {
                     .view(cx)
             })
             .when(available, |this| {
-                this.active(|style| style.bg(theme.blue_4))
+                block_window_drag(this)
+                    .active(|style| style.bg(theme.blue_4))
                     .on_click(cx.listener(|this, _, _, cx| {
                         let at = std::time::Instant::now();
                         this.session
@@ -360,7 +548,8 @@ impl ControlsWindow {
             .px(px(6.))
             .text_color(theme.red_300)
             .when(can_stop, |this| {
-                this.hover(|style| style.bg(Theme::with_alpha(theme.red_300, 0.08)))
+                block_window_drag(this)
+                    .hover(|style| style.bg(Theme::with_alpha(theme.red_300, 0.08)))
                     .active(|style| style.bg(Theme::with_alpha(theme.red_300, 0.12)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.session.update(cx, |session, cx| session.stop(cx));
@@ -440,7 +629,8 @@ impl ControlsWindow {
             .gap(px(4.))
             .tooltip(move |_, cx| ui::Tooltip::new(&theme, mic_tooltip).view(cx))
             .when(can_mute, |this| {
-                this.rounded(px(8.))
+                block_window_drag(this)
+                    .rounded(px(8.))
                     .hover(|style| style.bg(Theme::with_alpha(theme.gray_12, 0.06)))
                     .active(|style| style.bg(Theme::with_alpha(theme.gray_12, 0.10)))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -559,6 +749,7 @@ impl ControlsWindow {
         };
 
         div()
+            .id("controls-bar")
             .h(px(40.))
             .flex_shrink_0()
             .w_full()
@@ -570,6 +761,10 @@ impl ControlsWindow {
             .bg(theme.gray_1)
             .border_1()
             .border_color(theme.gray_5)
+            .cursor(CursorStyle::OpenHand)
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                window.start_window_move();
+            })
             .when(paused, |this| this.border_color(theme.amber_6))
             .shadow(vec![gpui::BoxShadow {
                 color: gpui::hsla(0., 0., 0., 0.1),
@@ -660,23 +855,26 @@ impl ControlsWindow {
                     .id("drag")
                     .w(px(24.))
                     .flex_shrink_0()
-                    .cursor_move()
+                    .cursor(CursorStyle::OpenHand)
                     .flex()
                     .items_center()
                     .justify_center()
                     .rounded_r(px(15.))
-                    .border_l_1()
-                    .border_color(theme.gray_5)
                     .p(px(4.))
-                    .hover(|style| style.bg(Theme::with_alpha(theme.gray_12, 0.04)))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                    .hover(|style| style.bg(Theme::with_alpha(theme.gray_12, 0.06)))
+                    .active(|style| style.bg(Theme::with_alpha(theme.gray_12, 0.10)))
+                    .tooltip(move |_, cx| {
+                        ui::Tooltip::new(&theme, tr::controls::drag_to_move()).view(cx)
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        cx.stop_propagation();
                         window.start_window_move();
                     })
                     .child(
                         svg()
-                            .path("icons/more-vertical.svg")
-                            .size(px(16.))
-                            .text_color(theme.gray_10),
+                            .path("icons/grip-vertical.svg")
+                            .size(px(14.))
+                            .text_color(theme.gray_9),
                     ),
             )
     }
@@ -786,6 +984,52 @@ mod repaint_tests {
         assert_eq!(label(3_599.9), "59:59");
         assert_eq!(label(3_600.), "1:00:00");
         assert_eq!(label(3_905.), "1:05:05");
+    }
+
+    #[test]
+    fn bar_origin_stays_constant_when_issue_card_expands_upward() {
+        let compact = Bounds {
+            origin: gpui::point(px(420.), px(700.)),
+            size: gpui::size(px(320.), px(CONTROLS_BAR_HEIGHT)),
+        };
+        let expanded = Bounds {
+            origin: gpui::point(px(420.), px(700. - (CONTROLS_HEIGHT - CONTROLS_BAR_HEIGHT))),
+            size: gpui::size(px(320.), px(CONTROLS_HEIGHT)),
+        };
+        assert_eq!(bar_origin(compact), (420., 700.));
+        assert_eq!(bar_origin(expanded), (420., 700.));
+        assert_eq!(initial_window_y(700., CONTROLS_BAR_HEIGHT), 700.);
+        assert_eq!(
+            initial_window_y(700., CONTROLS_HEIGHT),
+            700. - f64::from(CONTROLS_HEIGHT - CONTROLS_BAR_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn saved_position_restores_valid_entry_and_rejects_offscreen_coordinates() {
+        let display = scap_targets::Display::primary();
+        let Some(bounds) = display.raw_handle().logical_bounds() else {
+            return;
+        };
+        let valid_x = bounds.position().x() + 120.;
+        let valid_y = bounds.position().y() + 140.;
+        let mut settings = serde_json::Map::new();
+        settings.insert(
+            POSITION_KEY.into(),
+            serde_json::json!({ "x": valid_x, "y": valid_y, "displayId": display.id() }),
+        );
+        assert_eq!(
+            resolve_saved_position(&settings, Some(&display), 1.0),
+            Some((valid_x, valid_y))
+        );
+
+        let offscreen_x = bounds.position().x() + bounds.size().width() + 5000.;
+        let offscreen_y = bounds.position().y() + bounds.size().height() + 5000.;
+        settings.insert(
+            POSITION_KEY.into(),
+            serde_json::json!({ "x": offscreen_x, "y": offscreen_y, "displayId": display.id() }),
+        );
+        assert_eq!(resolve_saved_position(&settings, Some(&display), 1.0), None);
     }
 
     #[test]

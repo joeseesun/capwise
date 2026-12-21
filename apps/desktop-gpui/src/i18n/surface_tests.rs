@@ -332,6 +332,8 @@ fn main_surfaces_match_the_literals_they_replaced() {
         (tr::controls::pause::pausing(), "Pausing recording…"),
         (tr::controls::pause::resume(), "Resume recording"),
         (tr::controls::marker::add(), "Add marker"),
+        (tr::controls::drag_to_move(), "Drag to move"),
+        (tr::main::import_video(), "Import Video…"),
         (tr::controls::pause::pause(), "Pause recording"),
         (
             tr::controls::low_storage(),

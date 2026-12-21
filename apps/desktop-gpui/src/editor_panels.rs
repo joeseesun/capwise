@@ -2906,6 +2906,7 @@ impl EditorWindow {
             }
             input
         });
+        self.observe_sidebar_input(&input, cx);
         let pending_caption_time = std::cell::RefCell::<Option<(String, String)>>::new(None);
         self.push_text_subscription(cx.subscribe_in(
             &input,
@@ -3089,7 +3090,19 @@ impl EditorWindow {
             | FieldKey::CoverBackgroundOpacity(index, layer) => {
                 let item = self.cover_appearance(index, layer)?;
                 let value = match key {
-                    FieldKey::CoverTextSize(..) => item.font_size,
+                    FieldKey::CoverTextSize(..) => item.font_size.or_else(|| {
+                        let content = match &item.kind {
+                            cap_project::CoverLayerKind::Title { .. } => self
+                                .cover_card(index)
+                                .map(|seg| seg.content.as_str())
+                                .unwrap_or_default(),
+                            cap_project::CoverLayerKind::Text { content, .. } => content.as_str(),
+                            cap_project::CoverLayerKind::Image { .. } => "",
+                        };
+                        Some(crate::editor_cover_layers::effective_cover_font_size(
+                            item, content,
+                        ))
+                    }),
                     FieldKey::CoverBackgroundOpacity(..) => {
                         Some((item.band_opacity.unwrap_or(1.0) * 100.0).round())
                     }
@@ -3195,13 +3208,7 @@ impl EditorWindow {
     fn begin_field_edit(&mut self, key: FieldKey, cx: &mut Context<Self>) {
         // The crop boxes never write the project, and a bracket held open by a
         // focused box would swallow Save's single history entry.
-        if matches!(
-            key,
-            FieldKey::Crop(_)
-                | FieldKey::CoverTextSize(..)
-                | FieldKey::CoverStrokeWidth(..)
-                | FieldKey::CoverBackgroundOpacity(..)
-        ) {
+        if matches!(key, FieldKey::Crop(_)) {
             return;
         }
         if self.field_editing == Some(key) {
@@ -3380,20 +3387,45 @@ impl EditorWindow {
                         Some(value as f32)
                     }
                 };
-                self.edit_cover_appearance(index, layer, cx, move |item, style| match key {
-                    FieldKey::CoverTextSize(..) => {
-                        item.font_size = value.map(|v| v.clamp(8., 400.))
-                    }
-                    FieldKey::CoverBackgroundOpacity(..) => {
-                        item.band_opacity = value.map(|v| v.clamp(0., 100.) / 100.)
-                    }
-                    _ => {
-                        item.stroke_width = value.map(|v| v.clamp(0., 24.));
-                        if item.stroke_width.is_some_and(|v| v > 0.) && style.stroke.is_none() {
-                            style.stroke = Some("#111111".into());
+                let title_content = self
+                    .cover_card(index)
+                    .map(|seg| seg.content.clone())
+                    .unwrap_or_default();
+                self.edit_cover_appearance(
+                    index,
+                    layer,
+                    window,
+                    cx,
+                    move |item, style| match key {
+                        FieldKey::CoverTextSize(..) => {
+                            if let Some(next) = value {
+                                let content = match &item.kind {
+                                    cap_project::CoverLayerKind::Title { .. } => {
+                                        title_content.clone()
+                                    }
+                                    cap_project::CoverLayerKind::Text { content, .. } => {
+                                        content.clone()
+                                    }
+                                    cap_project::CoverLayerKind::Image { .. } => String::new(),
+                                };
+                                crate::editor_cover_layers::set_cover_font_size_and_fit(
+                                    item, &content, next,
+                                );
+                            } else {
+                                item.font_size = None;
+                            }
                         }
-                    }
-                });
+                        FieldKey::CoverBackgroundOpacity(..) => {
+                            item.band_opacity = value.map(|v| v.clamp(0., 100.) / 100.)
+                        }
+                        _ => {
+                            item.stroke_width = value.map(|v| v.clamp(0., 24.));
+                            if item.stroke_width.is_some_and(|v| v > 0.) && style.stroke.is_none() {
+                                style.stroke = Some("#111111".into());
+                            }
+                        }
+                    },
+                );
             }
             FieldKey::AudioName(index) => {
                 self.edit_audio_segment("audio-name", index, window, cx, move |segment| {
@@ -4184,7 +4216,7 @@ impl EditorWindow {
                 let Some((family, _)) = font_picker_options().into_iter().nth(index) else {
                     return;
                 };
-                self.edit_cover_appearance(card, layer, cx, move |_, style| {
+                self.edit_cover_appearance(card, layer, window, cx, move |_, style| {
                     style.font = Some(family);
                 });
             }
@@ -8592,11 +8624,8 @@ impl EditorWindow {
             && let Some(item) = self.cover_layer(index, layer)
             && item.kind.text_style().is_some()
         {
-            fields.push(FieldKey::CoverLayerText(index, layer));
-        }
-        if let Some(dialog) = &self.sidebar.title_cards.layers.text_dialog {
-            let (index, layer) = (dialog.card, dialog.layer);
             fields.extend([
+                FieldKey::CoverLayerText(index, layer),
                 FieldKey::CoverTextSize(index, layer),
                 FieldKey::CoverStrokeWidth(index, layer),
                 FieldKey::CoverBackgroundOpacity(index, layer),
@@ -8606,6 +8635,9 @@ impl EditorWindow {
                 ColorTarget::CoverStroke(index, layer),
                 ColorTarget::CoverBackground(index, layer),
             ]);
+            if item.gradient_color.is_some() {
+                colors.push(ColorTarget::CoverTextGradient(index, layer));
+            }
         }
 
         // The crop dialog's four `BoundInput`s, while it is open. Created up
@@ -8679,11 +8711,16 @@ impl EditorWindow {
                                 FieldKey::TextEnd(index),
                             ]);
                             if let Some(card) = &segment.title_card {
-                                if matches!(
-                                    card.background,
-                                    cap_project::TitleCardBackground::Solid { .. }
-                                ) {
-                                    colors.push(ColorTarget::TitleCardBackground(index));
+                                match &card.background {
+                                    cap_project::TitleCardBackground::Solid { .. } => {
+                                        colors.push(ColorTarget::TitleCardBackground(index));
+                                    }
+                                    cap_project::TitleCardBackground::Gradient { .. } => {
+                                        colors.push(ColorTarget::TitleCardGradientFrom(index));
+                                        colors.push(ColorTarget::TitleCardGradientTo(index));
+                                    }
+                                    cap_project::TitleCardBackground::ProjectImage { .. }
+                                    | cap_project::TitleCardBackground::Silk { .. } => {}
                                 }
                                 fields.extend([
                                     FieldKey::TitleCardSubtitle(index),

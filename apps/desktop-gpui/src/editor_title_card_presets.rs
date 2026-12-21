@@ -431,6 +431,7 @@ impl EditorWindow {
         self.close_color_picker(cx);
         if self.sidebar.title_cards.library.input.is_none() {
             let input = cx.new(|cx| ui::TextInputState::single_line(window, cx));
+            self.observe_sidebar_input(&input, cx);
             input.update(cx, |input, _| {
                 input.set_placeholder(tr::editor::title_card_library::name_placeholder())
             });

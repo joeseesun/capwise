@@ -391,6 +391,8 @@ fn set(args: &SetCard) -> Result<Value> {
             fit: cap_project::TitleCardImageFit::Cover,
             focus: cap_project::XY::new(0.5, 0.5),
             dim: 0.35,
+            scrim: 0.0,
+            scrim_angle: 180.0,
         };
         card.validate()
             .map_err(|cause| error("INVALID_ARGUMENT", cause.to_string()))?;

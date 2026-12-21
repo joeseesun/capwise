@@ -1538,6 +1538,7 @@ mod mac {
             if mask != borderless {
                 let _: () = msg_send![&*native.0, setStyleMask: borderless];
             }
+            let _: () = msg_send![&*native.0, setMovable: true];
         }
     }
 

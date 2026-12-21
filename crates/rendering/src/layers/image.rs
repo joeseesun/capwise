@@ -897,11 +897,16 @@ impl ImageLayer {
         let pictures: Vec<_> = layers
             .iter()
             .enumerate()
-            .filter_map(|(z, layer)| match &layer.kind {
-                cap_project::CoverLayerKind::Image { path, mirror, .. } => {
-                    Some((z as u32 + 1, layer, path, *mirror))
+            .filter_map(|(z, layer)| {
+                if layer.hidden {
+                    return None;
                 }
-                _ => None,
+                match &layer.kind {
+                    cap_project::CoverLayerKind::Image { path, mirror, .. } => {
+                        Some((z as u32 + 1, layer, path, *mirror))
+                    }
+                    _ => None,
+                }
             })
             .collect();
         if pictures.is_empty() {

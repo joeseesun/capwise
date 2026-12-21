@@ -421,7 +421,9 @@ impl TitleCardPresetStore {
                 }
                 Some(image)
             }
-            TitleCardBackground::Solid { .. } => None,
+            TitleCardBackground::Solid { .. }
+            | TitleCardBackground::Gradient { .. }
+            | TitleCardBackground::Silk { .. } => None,
         };
         if let (Some(image), TitleCardBackground::ProjectImage { path, .. }) =
             (&image, &mut preset.background)
@@ -673,7 +675,9 @@ impl TitleCardPresetStore {
                 let directory = checked_descendant(&root, id, true)?;
                 Some(read_image(&checked_descendant(&directory, path, false)?)?)
             }
-            TitleCardBackground::Solid { .. } => None,
+            TitleCardBackground::Solid { .. }
+            | TitleCardBackground::Gradient { .. }
+            | TitleCardBackground::Silk { .. } => None,
         };
         Ok((preset, image))
     }
@@ -1072,6 +1076,8 @@ mod tests {
             fit: cap_project::TitleCardImageFit::Cover,
             focus: XY::new(0.3, 0.6),
             dim: 0.2,
+            scrim: 0.0,
+            scrim_angle: 180.0,
         };
         segment
     }

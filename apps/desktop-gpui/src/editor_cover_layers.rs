@@ -4,55 +4,220 @@
 
 mod text_style;
 
-use text_style::CoverTextDialog;
-
 use std::path::{Path, PathBuf};
 
-use cap_project::{CoverLayer, CoverLayerKind, CoverPersonaRef, CoverTextStyle, LayerPose, XY};
+use cap_project::{
+    CoverLayer, CoverLayerKind, CoverPersonaRef, CoverTextStyle, LayerPose, TextAlign,
+    TextBackgroundStyle, XY,
+};
 use gpui::{
     AnyElement, AppContext as _, AsyncWindowContext, Context, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, Point, StatefulInteractiveElement, Styled, StyledImage,
-    Window, div, img, prelude::FluentBuilder, px, rgb,
+    IntoElement, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, Window, div, img, prelude::FluentBuilder, px, rgb,
 };
 
 use crate::{
     editor_canvas::CanvasSelection,
     editor_panels::FieldKey,
+    editor_sidebar::ColorTarget,
     editor_window::EditorWindow,
     i18n::tr,
     personas::{self, Persona},
     ui,
 };
 
-/// Word styles that read on any picture: high-contrast outlines and filled bands
-/// covering YouTube, Bilibili, Xiaohongshu, and WeChat Channels aesthetics.
-pub(crate) const TEXT_STYLES: &[(&str, Option<&str>, Option<&str>)] = &[
-    ("#FFFFFF", Some("#111111"), None),
-    ("#FACC15", Some("#111111"), None),
-    ("#FFFFFF", None, Some("#EF4444")),
-    ("#111111", None, Some("#FACC15")),
-    ("#111111", None, Some("#F8FAFC")),
-    ("#38BDF8", Some("#0F172A"), None),
+#[derive(Clone, Copy)]
+pub(crate) struct WordArtPreset {
+    pub id: &'static str,
+    pub label: fn() -> &'static str,
+    pub color: &'static str,
+    pub gradient_color: Option<&'static str>,
+    pub stroke: Option<&'static str>,
+    pub stroke_width: Option<f32>,
+    pub band: Option<&'static str>,
+    pub band_opacity: Option<f32>,
+    pub background_style: Option<cap_project::TextBackgroundStyle>,
+    pub font: Option<&'static str>,
+    pub font_weight: Option<f32>,
+    pub shadow: Option<f32>,
+    pub glow: Option<f32>,
+    pub letter_spacing: Option<f32>,
+}
+
+pub(crate) const WORD_ART_PRESETS: &[WordArtPreset] = &[
+    WordArtPreset {
+        id: "studio_white",
+        label: tr::editor::cover_controls::wa_white_stroke,
+        color: "#FFFFFF",
+        gradient_color: None,
+        stroke: None,
+        stroke_width: None,
+        band: None,
+        band_opacity: None,
+        background_style: None,
+        font: Some("Noto Sans SC"),
+        font_weight: Some(900.0),
+        shadow: Some(0.55),
+        glow: None,
+        letter_spacing: Some(0.5),
+    },
+    WordArtPreset {
+        id: "studio_ink",
+        label: tr::editor::cover_controls::wa_wenkai_ink,
+        color: "#111318",
+        gradient_color: None,
+        stroke: None,
+        stroke_width: None,
+        band: None,
+        band_opacity: None,
+        background_style: None,
+        font: Some("Noto Sans SC"),
+        font_weight: Some(900.0),
+        shadow: None,
+        glow: None,
+        letter_spacing: Some(0.5),
+    },
+    WordArtPreset {
+        id: "mkbhd_orange_pill",
+        label: tr::editor::cover_controls::wa_yellow_pill,
+        color: "#FFFFFF",
+        gradient_color: None,
+        stroke: None,
+        stroke_width: None,
+        band: Some("#FF5A1F"),
+        band_opacity: Some(0.96),
+        background_style: Some(cap_project::TextBackgroundStyle::Pill),
+        font: Some("Noto Sans SC"),
+        font_weight: Some(800.0),
+        shadow: Some(0.25),
+        glow: None,
+        letter_spacing: Some(1.5),
+    },
+    WordArtPreset {
+        id: "xiaolin_yellow_black",
+        label: tr::editor::cover_controls::wa_highlight,
+        color: "#111111",
+        gradient_color: None,
+        stroke: None,
+        stroke_width: None,
+        band: Some("#F5C518"),
+        band_opacity: Some(0.98),
+        background_style: Some(cap_project::TextBackgroundStyle::Highlight),
+        font: Some("Noto Sans SC"),
+        font_weight: Some(900.0),
+        shadow: None,
+        glow: None,
+        letter_spacing: Some(0.5),
+    },
+    WordArtPreset {
+        id: "yellow_viral_outline",
+        label: tr::editor::cover_controls::wa_yellow_viral,
+        color: "#F5C518",
+        gradient_color: Some("#FDE047"),
+        stroke: Some("#111111"),
+        stroke_width: Some(4.0),
+        band: None,
+        band_opacity: None,
+        background_style: None,
+        font: Some("Noto Sans SC"),
+        font_weight: Some(900.0),
+        shadow: Some(0.55),
+        glow: None,
+        letter_spacing: Some(0.5),
+    },
+    WordArtPreset {
+        id: "champagne_gold",
+        label: tr::editor::cover_controls::wa_gold_grad,
+        color: "#FAF3E0",
+        gradient_color: Some("#E2B75B"),
+        stroke: Some("#14120F"),
+        stroke_width: Some(2.5),
+        band: None,
+        band_opacity: None,
+        background_style: None,
+        font: Some("Noto Serif SC"),
+        font_weight: Some(800.0),
+        shadow: Some(0.55),
+        glow: None,
+        letter_spacing: Some(1.2),
+    },
+    WordArtPreset {
+        id: "documentary_red",
+        label: tr::editor::cover_controls::wa_red_pill,
+        color: "#FFFFFF",
+        gradient_color: None,
+        stroke: None,
+        stroke_width: None,
+        band: Some("#C82829"),
+        band_opacity: Some(0.96),
+        background_style: Some(cap_project::TextBackgroundStyle::Pill),
+        font: Some("Noto Sans SC"),
+        font_weight: Some(800.0),
+        shadow: Some(0.25),
+        glow: None,
+        letter_spacing: Some(1.5),
+    },
+    WordArtPreset {
+        id: "serif_card",
+        label: tr::editor::cover_controls::wa_serif,
+        color: "#111318",
+        gradient_color: None,
+        stroke: None,
+        stroke_width: None,
+        band: Some("#F6F1E7"),
+        band_opacity: Some(0.94),
+        background_style: Some(cap_project::TextBackgroundStyle::Box),
+        font: Some("Noto Serif SC"),
+        font_weight: Some(800.0),
+        shadow: None,
+        glow: None,
+        letter_spacing: Some(1.2),
+    },
 ];
 
-/// Fonts that suit a cover's big words, the default first.
-const COVER_FONTS: &[&str] = &[
+const QUICK_TEXT_COLORS: &[&str] = &[
+    "#FFFFFF", "#F5F3EE", "#111318", "#F5C518", "#FF5A1F", "#EF4444", "#38BDF8", "#10B981",
+];
+
+pub(crate) fn effective_cover_font_size(item: &CoverLayer, content: &str) -> f32 {
+    if let Some(size) = item.font_size {
+        return size;
+    }
+    let lines = content.lines().count().max(1) as f32;
+    let line_height = item.line_height.unwrap_or(1.15);
+    (item.pose.size.y as f32 * 1080.0 / (lines * line_height))
+        .clamp(16.0, 320.0)
+        .round()
+}
+
+pub(crate) fn set_cover_font_size_and_fit(item: &mut CoverLayer, content: &str, next: f32) {
+    let clamped = next.clamp(12.0, 360.0);
+    item.font_size = Some(clamped);
+    let lines = content.lines().count().max(1) as f32;
+    let line_height = item.line_height.unwrap_or(1.15);
+    let needed_h = f64::from(clamped * lines * line_height / 1080.0 * 1.18).clamp(0.06, 0.88);
+    if needed_h > item.pose.size.y {
+        item.pose.size.y = needed_h;
+        let half = item.pose.size.y * 0.5;
+        item.pose.center.y = item.pose.center.y.clamp(half, 1.0 - half);
+    }
+}
+
+pub(crate) const COVER_FONTS: &[&str] = &[
+    "LXGW WenKai Lite",
+    "Noto Serif SC",
     "Noto Sans SC",
     "Smiley Sans",
     "宋骨黑体",
-    "LXGW WenKai Lite",
-    "Noto Serif SC",
 ];
 
 #[derive(Default)]
 pub(crate) struct CoverLayerUi {
-    /// The persona grid is open to add a person as a layer.
     adding_person: Option<String>,
     busy: bool,
-    pub(crate) text_dialog: Option<CoverTextDialog>,
+    pub(crate) advanced_style_open: bool,
     pub(crate) crop: Option<crate::editor_cover_crop::CoverCrop>,
     pub(crate) menu: Option<(CanvasSelection, ui::MenuState)>,
-    /// Pixel sizes of placed people, read once from their files.
     sizes: std::cell::RefCell<std::collections::HashMap<String, Option<(u32, u32)>>>,
 }
 
@@ -142,8 +307,13 @@ impl EditorWindow {
         if card.subject.is_some() && !card.hide_title {
             elements.push(CanvasSelection::CoverSubject(index));
         }
-        elements
-            .extend((0..card.layers.len()).map(|layer| CanvasSelection::CoverLayer(index, layer)));
+        elements.extend(
+            card.layers
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| !item.hidden)
+                .map(|(layer, _)| CanvasSelection::CoverLayer(index, layer)),
+        );
         elements
     }
 
@@ -392,7 +562,7 @@ impl EditorWindow {
             })
     }
 
-    fn card_id_at(&self, index: usize) -> Option<String> {
+    pub(crate) fn card_id_at(&self, index: usize) -> Option<String> {
         self.project
             .timeline
             .as_ref()?
@@ -481,8 +651,8 @@ impl EditorWindow {
         let Some(card_id) = self.card_id_at(index) else {
             return;
         };
-        let (color, stroke, band) = TEXT_STYLES[1];
-        let layer = CoverLayer::new(
+        let preset = WORD_ART_PRESETS[0];
+        let mut layer = CoverLayer::new(
             LayerPose {
                 center: XY::new(0.5, 0.2),
                 size: XY::new(0.56, 0.14),
@@ -491,13 +661,153 @@ impl EditorWindow {
             },
             CoverLayerKind::Text {
                 content: tr::editor::title_cards::layer_text_default().into(),
-                color: color.into(),
-                stroke: stroke.map(Into::into),
-                band: band.map(Into::into),
-                font: None,
+                color: preset.color.into(),
+                stroke: preset.stroke.map(Into::into),
+                band: preset.band.map(Into::into),
+                font: preset.font.map(Into::into),
             },
         );
+        layer.stroke_width = preset.stroke_width;
+        layer.band_opacity = preset.band_opacity;
+        layer.background_style = preset.background_style;
+        layer.font_weight = preset.font_weight;
+        layer.shadow = preset.shadow;
+        layer.glow = preset.glow;
+        layer.gradient_color = preset.gradient_color.map(Into::into);
+        layer.letter_spacing = preset.letter_spacing;
         self.push_cover_layer(&card_id, layer, window, cx);
+    }
+
+    pub(crate) fn apply_word_art_preset(
+        &mut self,
+        index: usize,
+        layer: usize,
+        preset: WordArtPreset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.edit_cover_layer(index, layer, window, cx, move |layers, layer| {
+            let item = &mut layers[layer];
+            if item.locked {
+                return;
+            }
+            if let Some(style) = item.kind.text_style() {
+                item.kind.set_text_style(CoverTextStyle {
+                    color: preset.color.into(),
+                    stroke: preset.stroke.map(Into::into),
+                    band: preset.band.map(Into::into),
+                    font: preset.font.map(Into::into).or(style.font),
+                });
+                item.stroke_width = preset.stroke_width;
+                item.band_opacity = preset.band_opacity;
+                item.background_style = preset.background_style;
+                item.font_weight = preset.font_weight;
+                item.shadow = preset.shadow;
+                item.glow = preset.glow;
+                item.gradient_color = preset.gradient_color.map(Into::into);
+                item.letter_spacing = preset.letter_spacing;
+            }
+        });
+    }
+
+    pub(crate) fn toggle_cover_layer_visibility(
+        &mut self,
+        index: usize,
+        layer: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now_hidden = self
+            .cover_layer(index, layer)
+            .is_some_and(|item| !item.hidden);
+        self.edit_cover_layer(index, layer, window, cx, |layers, layer| {
+            layers[layer].hidden = !layers[layer].hidden;
+        });
+        if now_hidden && self.canvas_selection == Some(CanvasSelection::CoverLayer(index, layer)) {
+            self.canvas_selection = None;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn move_cover_layer_step(
+        &mut self,
+        index: usize,
+        layer: usize,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(len) = self
+            .cover_card(index)
+            .and_then(|seg| seg.title_card.as_ref())
+            .map(|card| card.layers.len())
+        else {
+            return;
+        };
+        let Some(target) = layer.checked_add_signed(delta).filter(|&i| i < len) else {
+            return;
+        };
+        self.edit_cover_layer(index, layer, window, cx, move |layers, layer| {
+            if target < layers.len() {
+                layers.swap(layer, target);
+            }
+        });
+        self.canvas_selection = Some(CanvasSelection::CoverLayer(index, target));
+        cx.notify();
+    }
+
+    pub(crate) fn duplicate_cover_layer(
+        &mut self,
+        index: usize,
+        layer: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(segment) = self.cover_card(index) else {
+            return;
+        };
+        let Some(card) = segment.title_card.as_ref() else {
+            return;
+        };
+        if card.layers.len() >= cap_project::MAX_COVER_LAYERS {
+            self.title_card_error(tr::editor::title_cards::layers_full().into(), window, cx);
+            return;
+        }
+        let Some(source) = card.layers.get(layer).cloned() else {
+            return;
+        };
+        let title_text = segment.content.clone();
+        let mut copy = source;
+        copy.id = uuid::Uuid::new_v4().simple().to_string();
+        copy.locked = false;
+        copy.hidden = false;
+        copy.pose.center.x = (copy.pose.center.x + 0.03).clamp(0.05, 0.95);
+        copy.pose.center.y = (copy.pose.center.y + 0.03).clamp(0.05, 0.95);
+        if let CoverLayerKind::Title {
+            color,
+            stroke,
+            band,
+            font,
+        } = copy.kind
+        {
+            copy.kind = CoverLayerKind::Text {
+                content: title_text,
+                color,
+                stroke,
+                band,
+                font,
+            };
+        }
+        let insert_at = (layer + 1).min(card.layers.len());
+        self.update_title_card(index, window, cx, move |segment| {
+            let layers = &mut segment.title_card.as_mut().unwrap().layers;
+            if layers.len() < cap_project::MAX_COVER_LAYERS {
+                let at = insert_at.min(layers.len());
+                layers.insert(at, copy);
+            }
+        });
+        self.canvas_selection = Some(CanvasSelection::CoverLayer(index, insert_at));
+        cx.notify();
     }
 
     /// Copies a picture into the project and puts it on the card.
@@ -913,7 +1223,18 @@ impl EditorWindow {
             .unwrap_or_else(|| gpui::hsla(0., 0., 0., 0.55));
         let family = style
             .and_then(|style| style.font)
-            .unwrap_or_else(|| COVER_FONTS[0].to_owned());
+            .unwrap_or_else(|| "Noto Sans SC".to_owned());
+        let align = match item.and_then(|item| item.align) {
+            Some(TextAlign::Left) => gpui::TextAlign::Left,
+            Some(TextAlign::Right) => gpui::TextAlign::Right,
+            _ => gpui::TextAlign::Center,
+        };
+        let weight = match item.and_then(|item| item.font_weight).unwrap_or(900.0) {
+            w if w >= 850.0 => gpui::FontWeight::BLACK,
+            w if w >= 750.0 => gpui::FontWeight::EXTRA_BOLD,
+            w if w >= 550.0 => gpui::FontWeight::SEMIBOLD,
+            _ => gpui::FontWeight::NORMAL,
+        };
         div()
             .id("cover-text-editor")
             .absolute()
@@ -946,8 +1267,8 @@ impl EditorWindow {
                     .padding_y(px(0.))
                     .text_size(px(font_size))
                     .line_height(px(font_size * 1.15))
-                    .font_weight(gpui::FontWeight::BLACK)
-                    .align(gpui::TextAlign::Center)
+                    .font_weight(weight)
+                    .align(align)
                     .text_color(color)
                     .caret_color(color)
                     .selection_color(gpui::hsla(0.58, 0.9, 0.6, 0.35)),
@@ -1009,7 +1330,7 @@ impl EditorWindow {
         }
     }
 
-    pub(crate) fn render_cover_layers(
+    pub(crate) fn render_cover_add_elements(
         &self,
         index: usize,
         card: &cap_project::TitleCard,
@@ -1022,27 +1343,29 @@ impl EditorWindow {
             ui::EditorButton::plain(&theme, id)
                 .outlined(&theme)
                 .grow()
-                .height(px(32.))
-                .text_size(px(12.))
+                .height(px(28.))
+                .text_size(px(11.))
                 .left_icon(icon)
-                .icon_size(px(13.))
+                .icon_size(px(12.))
                 .label(label)
                 .disabled(busy || full)
         };
         let adding_person = self.sidebar.title_cards.layers.adding_person.clone();
-        let add_row = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(6.))
+        let add_grid = div()
+            .grid()
+            .grid_cols(4)
+            .gap(px(4.))
             .child(
                 button(
                     "cover-add-text",
                     "icons/type.svg",
                     tr::editor::title_cards::add_text(),
                 )
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.add_cover_text(index, window, cx)),
-                ),
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.add_cover_text(index, window, cx);
+                    this.sidebar.title_cards.panel_tab =
+                        crate::editor_title_cards::CoverPanelTab::Layers;
+                })),
             )
             .child(
                 button(
@@ -1140,7 +1463,7 @@ impl EditorWindow {
                 .find(|persona| persona.id == browsing)
                 .or_else(|| personas.first())
                 .map(|persona| {
-                    div().grid().grid_cols(6).gap(px(4.)).children(
+                    div().grid().grid_cols(5).gap(px(4.)).children(
                         persona.manifest.poses.iter().filter_map(|pose| {
                             let path = persona.pose_path(pose)?;
                             let chosen = persona.clone();
@@ -1150,7 +1473,7 @@ impl EditorWindow {
                                     .id(gpui::ElementId::Name(
                                         format!("cover-pose-{}-{file}", persona.id).into(),
                                     ))
-                                    .h(px(52.))
+                                    .h(px(54.))
                                     .rounded(px(6.))
                                     .overflow_hidden()
                                     .bg(Hsla::from(theme.editor.card))
@@ -1181,10 +1504,29 @@ impl EditorWindow {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
+                .p(px(8.))
+                .rounded(px(8.))
+                .bg(Hsla::from(theme.editor.ctl))
                 .child(chips)
                 .children(grid)
         });
 
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(add_grid)
+            .children(person_grid)
+            .into_any_element()
+    }
+
+    pub(crate) fn render_cover_layer_stack_and_inspector(
+        &self,
+        index: usize,
+        card: &cap_project::TitleCard,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
         let selected = match self.canvas_selection {
             Some(CanvasSelection::CoverLayer(card_index, layer)) if card_index == index => {
                 card.layers.get(layer).map(|item| (layer, item.clone()))
@@ -1192,68 +1534,808 @@ impl EditorWindow {
             _ => None,
         };
         let selected_index = selected.as_ref().map(|(layer, _)| *layer);
-        let editor =
-            selected.map(|(layer, item)| self.render_cover_layer_editor(index, layer, &item, cx));
-        let elements = (!card.layers.is_empty()).then(|| {
-            ui::Field::stacked(&theme, tr::editor::cover_templates::elements()).child(
-                div().flex().flex_wrap().gap(px(6.)).children(
-                    card.layers.iter().enumerate().rev().map(|(layer, item)| {
-                        let fallback = match &item.kind {
-                            CoverLayerKind::Title { .. } | CoverLayerKind::Text { .. } => {
-                                tr::editor::title_cards::add_text()
-                            }
-                            CoverLayerKind::Image {
-                                persona: Some(_), ..
-                            } => tr::editor::title_cards::add_person(),
-                            CoverLayerKind::Image { .. } => tr::editor::title_cards::add_image(),
-                        };
-                        let text = match &item.kind {
-                            CoverLayerKind::Title { .. } => self
-                                .cover_card(index)
-                                .map(|segment| segment.content.as_str()),
-                            CoverLayerKind::Text { content, .. } => Some(content.as_str()),
-                            _ => None,
-                        };
-                        let label = text
-                            .and_then(|text| text.trim().lines().next())
-                            .filter(|text| !text.is_empty())
-                            .unwrap_or(fallback);
-                        let mut short = label.chars().take(18).collect::<String>();
-                        if short.len() < label.len() {
-                            short.push('…');
+        let layer_count = card.layers.len();
+
+        let stack = if card.layers.is_empty() {
+            div()
+                .p(px(12.))
+                .rounded(px(8.))
+                .bg(Hsla::from(theme.editor.ctl))
+                .text_size(px(12.))
+                .text_color(Hsla::from(theme.editor.text_2))
+                .child(tr::editor::cover_templates::no_layers())
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .children(card.layers.iter().enumerate().rev().map(|(layer, item)| {
+                    let is_selected = selected_index == Some(layer);
+                    let icon = match &item.kind {
+                        CoverLayerKind::Title { .. } | CoverLayerKind::Text { .. } => {
+                            "icons/type.svg"
                         }
-                        ui::EditorButton::plain(&theme, ("select-cover-layer", layer))
-                            .choice(&theme)
-                            .height(px(28.))
-                            .text_size(px(12.))
-                            .label(short)
-                            .when(item.locked, |pill| pill.left_icon("icons/lock.svg"))
-                            .tooltip(&theme, label.to_owned())
-                            .pressed(selected_index == Some(layer))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.stop_canvas_text_edit(cx);
-                                this.end_field_edit(cx);
-                                this.show_cover_on_canvas(index, cx);
-                                this.canvas_selection =
-                                    Some(CanvasSelection::CoverLayer(index, layer));
-                                this.focus_root(window, cx);
-                                cx.notify();
-                            }))
-                    }),
+                        CoverLayerKind::Image {
+                            persona: Some(_), ..
+                        } => "icons/user-round.svg",
+                        CoverLayerKind::Image { .. } => "icons/image.svg",
+                    };
+                    let fallback = match &item.kind {
+                        CoverLayerKind::Title { .. } | CoverLayerKind::Text { .. } => {
+                            tr::editor::title_cards::add_text()
+                        }
+                        CoverLayerKind::Image {
+                            persona: Some(_), ..
+                        } => tr::editor::title_cards::add_person(),
+                        CoverLayerKind::Image { .. } => tr::editor::title_cards::add_image(),
+                    };
+                    let text = match &item.kind {
+                        CoverLayerKind::Title { .. } => self
+                            .cover_card(index)
+                            .map(|segment| segment.content.as_str()),
+                        CoverLayerKind::Text { content, .. } => Some(content.as_str()),
+                        _ => None,
+                    };
+                    let label = text
+                        .and_then(|text| text.trim().lines().next())
+                        .filter(|text| !text.is_empty())
+                        .unwrap_or(fallback);
+                    let mut short = label.chars().take(16).collect::<String>();
+                    if short.len() < label.len() {
+                        short.push('…');
+                    }
+                    let icon_btn = |id: SharedString,
+                                    path: &'static str,
+                                    disabled: bool,
+                                    tip: &'static str| {
+                        ui::EditorButton::plain(&theme, id)
+                            .left_icon(path)
+                            .icon_size(px(12.))
+                            .height(px(22.))
+                            .text_size(px(11.))
+                            .disabled(disabled)
+                            .tooltip(&theme, tip)
+                    };
+                    div()
+                        .id(("cover-layer-row", layer))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .h(px(34.))
+                        .px(px(8.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(if is_selected {
+                            Hsla::from(theme.editor.accent)
+                        } else {
+                            Hsla::from(theme.editor.line)
+                        })
+                        .bg(if is_selected {
+                            Hsla::from(theme.editor.accent).opacity(0.10)
+                        } else {
+                            Hsla::from(theme.editor.card)
+                        })
+                        .when(item.hidden, |row| row.opacity(0.5))
+                        .cursor_pointer()
+                        .hover(|row| {
+                            if is_selected {
+                                row
+                            } else {
+                                row.bg(Hsla::from(theme.editor.ctl))
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.stop_canvas_text_edit(cx);
+                            this.end_field_edit(cx);
+                            this.show_cover_on_canvas(index, cx);
+                            this.canvas_selection = Some(CanvasSelection::CoverLayer(index, layer));
+                            this.focus_root(window, cx);
+                            cx.notify();
+                        }))
+                        .child(
+                            gpui::svg()
+                                .path(icon)
+                                .size(px(13.))
+                                .flex_none()
+                                .text_color(Hsla::from(theme.editor.text_2)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(Hsla::from(theme.editor.text_1))
+                                .child(short),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(px(1.))
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation()
+                                })
+                                .child(
+                                    icon_btn(
+                                        SharedString::from(format!("layer-vis-{layer}")),
+                                        if item.hidden {
+                                            "icons/eye-off.svg"
+                                        } else {
+                                            "icons/eye.svg"
+                                        },
+                                        false,
+                                        if item.hidden {
+                                            tr::editor::cover_controls::show()
+                                        } else {
+                                            tr::editor::cover_controls::hide()
+                                        },
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.toggle_cover_layer_visibility(
+                                                index, layer, window, cx,
+                                            )
+                                        },
+                                    )),
+                                )
+                                .when(is_selected, |acts| {
+                                    acts.child(
+                                        icon_btn(
+                                            SharedString::from(format!("layer-lock-{layer}")),
+                                            if item.locked {
+                                                "icons/lock.svg"
+                                            } else {
+                                                "icons/lock-open.svg"
+                                            },
+                                            false,
+                                            if item.locked {
+                                                tr::editor::cover_controls::unlock()
+                                            } else {
+                                                tr::editor::cover_controls::lock()
+                                            },
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.edit_cover_layer(
+                                                    index,
+                                                    layer,
+                                                    window,
+                                                    cx,
+                                                    |layers, l| {
+                                                        layers[l].locked = !layers[l].locked;
+                                                    },
+                                                );
+                                                if this.cover_element_locked(
+                                                    CanvasSelection::CoverLayer(index, layer),
+                                                ) && this.canvas_selection
+                                                    == Some(CanvasSelection::CoverLayer(
+                                                        index, layer,
+                                                    ))
+                                                {
+                                                    this.canvas_selection = None;
+                                                }
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        icon_btn(
+                                            SharedString::from(format!("layer-up-{layer}")),
+                                            "icons/chevron-up.svg",
+                                            layer + 1 >= layer_count,
+                                            tr::editor::cover_controls::move_up(),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.move_cover_layer_step(
+                                                    index, layer, 1, window, cx,
+                                                )
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        icon_btn(
+                                            SharedString::from(format!("layer-down-{layer}")),
+                                            "icons/chevron-down.svg",
+                                            layer == 0,
+                                            tr::editor::cover_controls::move_down(),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.move_cover_layer_step(
+                                                    index, layer, -1, window, cx,
+                                                )
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        icon_btn(
+                                            SharedString::from(format!("layer-dup-{layer}")),
+                                            "icons/copy.svg",
+                                            layer_count >= cap_project::MAX_COVER_LAYERS,
+                                            tr::editor::cover_controls::duplicate(),
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.duplicate_cover_layer(index, layer, window, cx)
+                                            }),
+                                        ),
+                                    )
+                                })
+                                .child(
+                                    icon_btn(
+                                        SharedString::from(format!("layer-del-{layer}")),
+                                        "icons/trash.svg",
+                                        item.locked,
+                                        tr::editor::title_cards::layer_delete(),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.canvas_selection =
+                                                Some(CanvasSelection::CoverLayer(index, layer));
+                                            this.delete_cover_selection(window, cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                }))
+                .into_any_element()
+        };
+
+        let inspector = match selected {
+            Some((layer, item)) => self.render_cover_layer_editor(index, layer, &item, cx),
+            None => div()
+                .p(px(12.))
+                .rounded(px(8.))
+                .bg(Hsla::from(theme.editor.ctl))
+                .text_size(px(12.))
+                .text_color(Hsla::from(theme.editor.text_2))
+                .child(tr::editor::cover_templates::select_layer_hint())
+                .into_any_element(),
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(self.render_cover_add_elements(index, card, cx))
+            .child(stack)
+            .child(inspector)
+            .into_any_element()
+    }
+
+    pub(crate) fn render_cover_safe_zone_toggle(
+        &self,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let zone = crate::cover_templates::CoverSafeZone::load();
+        let on = zone.is_enabled();
+        ui::EditorButton::plain(&theme, "tb-cover-safe-zone")
+            .choice(&theme)
+            .left_icon("icons/layout.svg")
+            .icon_size(px(13.))
+            .height(px(26.))
+            .text_size(px(11.))
+            .pressed(on)
+            .when(!narrow, |b| {
+                b.label(if on {
+                    zone.label()
+                } else {
+                    tr::editor::cover_templates::safe_zone()
+                })
+            })
+            .tooltip(
+                &theme,
+                format!(
+                    "{} · {}",
+                    tr::editor::cover_templates::safe_zone(),
+                    zone.label()
                 ),
             )
-        });
+            .on_click(cx.listener(|_, _, window, cx| {
+                crate::cover_templates::CoverSafeZone::toggle();
+                cx.notify();
+                window.refresh();
+            }))
+            .into_any_element()
+    }
 
-        ui::Field::stacked(&theme, tr::editor::title_cards::add())
-            .child(
-                div()
+    pub(crate) fn render_cover_canvas_toolbar(
+        &self,
+        narrow: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let Some((index, _)) = self.selected_title_card() else {
+            return div()
+                .text_size(px(12.))
+                .text_color(Hsla::from(theme.editor.text_2))
+                .child(tr::editor::cover_templates::canvas_hint())
+                .into_any_element();
+        };
+        let sep = || {
+            div()
+                .w(px(1.))
+                .h(px(16.))
+                .mx(px(4.))
+                .bg(Hsla::from(theme.editor.line))
+        };
+        let tb_btn = |id: &'static str, icon: &'static str, tip: &'static str| {
+            ui::EditorButton::plain(&theme, id)
+                .text(&theme)
+                .left_icon(icon)
+                .icon_size(px(14.))
+                .height(px(26.))
+                .tooltip(&theme, tip)
+        };
+        if let Some(element @ CanvasSelection::CoverLayer(card_index, layer)) =
+            self.canvas_selection
+            && card_index == index
+            && let Some(item) = self.cover_layer(card_index, layer)
+        {
+            if item.locked {
+                return div()
                     .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(add_row)
-                    .children(person_grid)
-                    .children(elements)
-                    .children(editor),
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        tb_btn(
+                            "tb-cover-unlock",
+                            "icons/lock-open.svg",
+                            tr::editor::cover_controls::unlock(),
+                        )
+                        .when(!narrow, |b| b.label(tr::editor::cover_controls::unlock()))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.edit_cover_layer(index, layer, window, cx, |layers, l| {
+                                    layers[l].locked = false;
+                                });
+                            },
+                        )),
+                    )
+                    .into_any_element();
+            }
+            let mut bar = div().flex().items_center().gap(px(2.));
+            if let Some(style) = item.kind.text_style() {
+                let current_font = style.font.as_deref().unwrap_or("Noto Sans SC");
+                let align = item.align.unwrap_or(TextAlign::Center);
+                let content = match &item.kind {
+                    CoverLayerKind::Title { .. } => self
+                        .cover_card(index)
+                        .map(|seg| seg.content.clone())
+                        .unwrap_or_default(),
+                    CoverLayerKind::Text { content, .. } => content.clone(),
+                    CoverLayerKind::Image { .. } => String::new(),
+                };
+                let current_size = effective_cover_font_size(item, &content);
+                let is_dark_text = crate::cover_templates::hex_is_dark(&style.color);
+                let swatch_rgb =
+                    rgb(u32::from_str_radix(style.color.trim_start_matches('#'), 16).unwrap_or(0));
+                let has_shadow = item.shadow.unwrap_or(0.0) > 0.05;
+                let band_style = item.background_style.unwrap_or(TextBackgroundStyle::Box);
+                bar = bar
+                    .child(
+                        ui::EditorButton::plain(&theme, "tb-cover-font")
+                            .text(&theme)
+                            .height(px(26.))
+                            .text_size(px(12.))
+                            .label(crate::editor_panels::font_family_label(current_font))
+                            .on_open(cx.listener(
+                                move |this, bounds: &gpui::Bounds<Pixels>, window, cx| {
+                                    this.open_sidebar_menu(
+                                        crate::editor_tabs::SidebarMenu::CoverFontFamily(
+                                            index, layer,
+                                        ),
+                                        *bounds,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )),
+                    )
+                    .child(
+                        tb_btn(
+                            "tb-cover-size-down",
+                            "icons/minus.svg",
+                            tr::editor::cover_controls::font_size(),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                let content = this
+                                    .cover_layer(index, layer)
+                                    .map(|item| match &item.kind {
+                                        CoverLayerKind::Title { .. } => this
+                                            .cover_card(index)
+                                            .map(|seg| seg.content.clone())
+                                            .unwrap_or_default(),
+                                        CoverLayerKind::Text { content, .. } => content.clone(),
+                                        CoverLayerKind::Image { .. } => String::new(),
+                                    })
+                                    .unwrap_or_default();
+                                let next = (current_size - 10.0).clamp(12.0, 360.0);
+                                this.edit_cover_layer(
+                                    index,
+                                    layer,
+                                    window,
+                                    cx,
+                                    move |layers, l| {
+                                        set_cover_font_size_and_fit(&mut layers[l], &content, next);
+                                    },
+                                );
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(30.))
+                            .flex()
+                            .justify_center()
+                            .text_size(px(11.))
+                            .text_color(Hsla::from(theme.editor.text_2))
+                            .child(format!("{}", current_size.round() as u32)),
+                    )
+                    .child(
+                        tb_btn(
+                            "tb-cover-size-up",
+                            "icons/plus.svg",
+                            tr::editor::cover_controls::font_size(),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                let content = this
+                                    .cover_layer(index, layer)
+                                    .map(|item| match &item.kind {
+                                        CoverLayerKind::Title { .. } => this
+                                            .cover_card(index)
+                                            .map(|seg| seg.content.clone())
+                                            .unwrap_or_default(),
+                                        CoverLayerKind::Text { content, .. } => content.clone(),
+                                        CoverLayerKind::Image { .. } => String::new(),
+                                    })
+                                    .unwrap_or_default();
+                                let next = (current_size + 10.0).clamp(12.0, 360.0);
+                                this.edit_cover_layer(
+                                    index,
+                                    layer,
+                                    window,
+                                    cx,
+                                    move |layers, l| {
+                                        set_cover_font_size_and_fit(&mut layers[l], &content, next);
+                                    },
+                                );
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .id("tb-cover-color")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(26.))
+                            .h(px(26.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(Hsla::from(theme.editor.ctl_hover)))
+                            .tooltip(move |_, cx| {
+                                ui::Tooltip::new(&theme, tr::editor::cover_controls::text_color())
+                                    .view(cx)
+                            })
+                            .on_click(cx.listener(
+                                move |this, event: &gpui::ClickEvent, window, cx| {
+                                    this.open_color_panel_for(
+                                        ColorTarget::CoverText(index, layer),
+                                        event.position(),
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .w(px(16.))
+                                    .h(px(16.))
+                                    .rounded(px(4.))
+                                    .bg(swatch_rgb)
+                                    .border_1()
+                                    .border_color(Hsla::from(theme.editor.line)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("tb-cover-contrast")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(26.))
+                            .h(px(26.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(Hsla::from(theme.editor.ctl_hover)))
+                            .tooltip(move |_, cx| {
+                                ui::Tooltip::new(
+                                    &theme,
+                                    tr::editor::cover_templates::invert_contrast(),
+                                )
+                                .view(cx)
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_cover_appearance(
+                                    index,
+                                    layer,
+                                    window,
+                                    cx,
+                                    move |item, s| {
+                                        if is_dark_text {
+                                            s.color = "#FFFFFF".into();
+                                            item.shadow =
+                                                Some(item.shadow.unwrap_or(0.55).max(0.45));
+                                        } else {
+                                            s.color = "#111318".into();
+                                            item.gradient_color = None;
+                                            item.glow = None;
+                                            item.shadow = None;
+                                        }
+                                    },
+                                );
+                            }))
+                            .child(
+                                div()
+                                    .w(px(14.))
+                                    .h(px(14.))
+                                    .rounded_full()
+                                    .overflow_hidden()
+                                    .border_1()
+                                    .border_color(Hsla::from(theme.editor.line))
+                                    .bg(gpui::linear_gradient(
+                                        90.0,
+                                        gpui::linear_color_stop(rgb(0x111318), 0.5),
+                                        gpui::linear_color_stop(rgb(0xFFFFFF), 0.5),
+                                    )),
+                            ),
+                    )
+                    .child(sep())
+                    .child(
+                        tb_btn(
+                            "tb-cover-align-l",
+                            "icons/align-left.svg",
+                            tr::editor::cover_controls::align_left(),
+                        )
+                        .pressed(align == TextAlign::Left)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.edit_cover_layer(index, layer, window, cx, |layers, l| {
+                                    layers[l].align = Some(TextAlign::Left);
+                                });
+                            },
+                        )),
+                    )
+                    .child(
+                        tb_btn(
+                            "tb-cover-align-c",
+                            "icons/align-center.svg",
+                            tr::editor::cover_controls::align_center(),
+                        )
+                        .pressed(align == TextAlign::Center)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.edit_cover_layer(index, layer, window, cx, |layers, l| {
+                                    layers[l].align = Some(TextAlign::Center);
+                                });
+                            },
+                        )),
+                    )
+                    .child(
+                        tb_btn(
+                            "tb-cover-align-r",
+                            "icons/align-right.svg",
+                            tr::editor::cover_controls::align_right(),
+                        )
+                        .pressed(align == TextAlign::Right)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.edit_cover_layer(index, layer, window, cx, |layers, l| {
+                                    layers[l].align = Some(TextAlign::Right);
+                                });
+                            },
+                        )),
+                    )
+                    .when(!narrow, |bar| {
+                        bar.child(sep())
+                            .child(
+                                tb_btn(
+                                    "tb-cover-shadow",
+                                    "icons/shadow.svg",
+                                    tr::editor::cover_controls::shadow(),
+                                )
+                                .pressed(has_shadow)
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.edit_cover_layer(
+                                            index,
+                                            layer,
+                                            window,
+                                            cx,
+                                            move |layers, l| {
+                                                layers[l].shadow =
+                                                    if has_shadow { None } else { Some(0.55) };
+                                            },
+                                        );
+                                    },
+                                )),
+                            )
+                            .child(
+                                tb_btn(
+                                    "tb-cover-pill",
+                                    "icons/highlighter.svg",
+                                    tr::editor::cover_controls::band_style(),
+                                )
+                                .pressed(style.band.is_some())
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.edit_cover_appearance(
+                                            index,
+                                            layer,
+                                            window,
+                                            cx,
+                                            move |item, s| {
+                                                if s.band.is_none() {
+                                                    s.band = Some("#FACC15".into());
+                                                    item.band_opacity = Some(0.95);
+                                                    item.background_style =
+                                                        Some(TextBackgroundStyle::Pill);
+                                                } else if band_style == TextBackgroundStyle::Pill {
+                                                    item.background_style =
+                                                        Some(TextBackgroundStyle::Highlight);
+                                                } else {
+                                                    s.band = None;
+                                                }
+                                            },
+                                        );
+                                    },
+                                )),
+                            )
+                    });
+            } else {
+                bar = bar
+                    .child(
+                        tb_btn("tb-cover-crop", "icons/crop.svg", tr::editor::crop::title())
+                            .when(!narrow, |b| b.label(tr::editor::crop::title()))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_cover_image_crop(element, window, cx)
+                            })),
+                    )
+                    .child(
+                        tb_btn(
+                            "tb-cover-flip",
+                            "icons/flip-horizontal-2.svg",
+                            tr::editor::title_cards::layer_flip(),
+                        )
+                        .when(!narrow, |b| b.label(tr::editor::title_cards::layer_flip()))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.edit_cover_layer(index, layer, window, cx, |layers, l| {
+                                    if let CoverLayerKind::Image { mirror, .. } =
+                                        &mut layers[l].kind
+                                    {
+                                        *mirror = !*mirror;
+                                    }
+                                });
+                            },
+                        )),
+                    );
+            }
+            return bar
+                .child(sep())
+                .child(
+                    tb_btn(
+                        "tb-cover-up",
+                        "icons/chevron-up.svg",
+                        tr::editor::cover_controls::move_up(),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.move_cover_layer_step(index, layer, 1, window, cx)
+                    })),
+                )
+                .child(
+                    tb_btn(
+                        "tb-cover-down",
+                        "icons/chevron-down.svg",
+                        tr::editor::cover_controls::move_down(),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.move_cover_layer_step(index, layer, -1, window, cx)
+                    })),
+                )
+                .child(
+                    tb_btn(
+                        "tb-cover-dup",
+                        "icons/copy.svg",
+                        tr::editor::cover_controls::duplicate(),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.duplicate_cover_layer(index, layer, window, cx)
+                    })),
+                )
+                .child(
+                    tb_btn(
+                        "tb-cover-del",
+                        "icons/trash.svg",
+                        tr::editor::title_cards::layer_delete(),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.delete_cover_selection(window, cx);
+                    })),
+                )
+                .when(
+                    self.sidebar.title_cards.panel_tab
+                        != crate::editor_title_cards::CoverPanelTab::Layers,
+                    |bar| {
+                        bar.child(sep()).child(
+                            tb_btn(
+                                "tb-cover-style-tab",
+                                "icons/sliders-horizontal.svg",
+                                tr::editor::cover_templates::tab_layers(),
+                            )
+                            .when(!narrow, |b| {
+                                b.label(tr::editor::cover_templates::tab_layers())
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sidebar.title_cards.panel_tab =
+                                    crate::editor_title_cards::CoverPanelTab::Layers;
+                                cx.notify();
+                            })),
+                        )
+                    },
+                )
+                .into_any_element();
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(
+                tb_btn(
+                    "tb-add-text",
+                    "icons/type.svg",
+                    tr::editor::title_cards::add_text(),
+                )
+                .when(!narrow, |b| b.label(tr::editor::title_cards::add_text()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.add_cover_text(index, window, cx);
+                    this.sidebar.title_cards.panel_tab =
+                        crate::editor_title_cards::CoverPanelTab::Layers;
+                })),
+            )
+            .child(
+                tb_btn(
+                    "tb-add-image",
+                    "icons/image.svg",
+                    tr::editor::title_cards::add_image(),
+                )
+                .when(!narrow, |b| b.label(tr::editor::title_cards::add_image()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_cover_picture(index, window, cx)
+                })),
+            )
+            .child(sep())
+            .child(
+                tb_btn(
+                    "tb-capture-frame",
+                    "icons/screenshot.svg",
+                    tr::editor::cover_templates::capture_frame(),
+                )
+                .when(!narrow, |b| {
+                    b.label(tr::editor::cover_templates::capture_frame())
+                })
+                .disabled(self.sidebar.title_cards.capturing_frame)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.capture_video_frame_as_cover(index, None, window, cx)
+                })),
             )
             .into_any_element()
     }
@@ -1269,9 +2351,11 @@ impl EditorWindow {
         let mut body = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(10.))
             .p(px(10.))
             .rounded(px(8.))
+            .border_1()
+            .border_color(Hsla::from(theme.editor.line))
             .bg(Hsla::from(theme.editor.ctl));
         let element = CanvasSelection::CoverLayer(index, layer);
         if item.locked {
@@ -1282,11 +2366,22 @@ impl EditorWindow {
                         .left_icon("icons/lock-open.svg")
                         .label(tr::editor::cover_controls::unlock())
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.toggle_cover_lock(element, window, cx);
+                            this.edit_cover_layer(index, layer, window, cx, |layers, l| {
+                                layers[l].locked = false;
+                            });
                         })),
                 )
                 .into_any_element();
         }
+        let small = |id: SharedString, label: &'static str, pressed: bool| {
+            ui::EditorButton::plain(&theme, id)
+                .choice(&theme)
+                .grow()
+                .height(px(26.))
+                .text_size(px(11.))
+                .label(label)
+                .pressed(pressed)
+        };
         if let Some(style) = item.kind.text_style() {
             let field = if matches!(item.kind, CoverLayerKind::Title { .. }) {
                 FieldKey::TextContent(index)
@@ -1296,93 +2391,634 @@ impl EditorWindow {
             let hex = |value: &str| {
                 rgb(u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or(0))
             };
-            let styles = TEXT_STYLES
-                .iter()
-                .enumerate()
-                .map(|(slot, (fill, outline, back))| {
-                    let current = style.color == *fill
-                        && style.stroke.as_deref() == *outline
-                        && style.band.as_deref() == *back
-                        && item.stroke_width.is_none()
-                        && item.band_opacity.is_none();
-                    let (fill, outline, back) = (*fill, *outline, *back);
-                    let font = style.font.clone();
+            let word_art = div().grid().grid_cols(4).gap(px(5.)).children(
+                WORD_ART_PRESETS.iter().enumerate().map(|(slot, preset)| {
+                    let active = style.color == preset.color
+                        && style.band.as_deref() == preset.band
+                        && item.gradient_color.as_deref() == preset.gradient_color
+                        && item.background_style == preset.background_style;
+                    let bg = preset
+                        .band
+                        .map_or(gpui::hsla(0., 0., 0.24, 1.), |b| hex(b).into());
+                    let fg = preset.color;
+                    let preset = *preset;
                     div()
-                        .id(("cover-text-style", slot))
-                        .h(px(30.))
-                        .flex_1()
+                        .id(("cover-wa-preset", slot))
+                        .h(px(34.))
                         .flex()
+                        .flex_col()
                         .items_center()
                         .justify_center()
                         .rounded(px(6.))
-                        .bg(back.map_or(gpui::hsla(0., 0., 0.42, 1.), |back| hex(back).into()))
-                        .border_2()
-                        .border_color(if current {
+                        .bg(bg)
+                        .border_1()
+                        .border_color(if active {
                             Hsla::from(theme.editor.accent)
                         } else {
-                            gpui::transparent_black()
+                            Hsla::from(theme.editor.line)
                         })
                         .cursor_pointer()
-                        .text_size(px(14.))
-                        .font_weight(gpui::FontWeight::BLACK)
-                        .text_color(hex(fill))
-                        .child(tr::editor::title_cards::layer_style_sample())
+                        .hover(|d| d.opacity(0.9))
+                        .tooltip(move |_, cx| ui::Tooltip::new(&theme, (preset.label)()).view(cx))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(gpui::FontWeight::BLACK)
+                                .text_color(hex(fg))
+                                .child(tr::editor::title_cards::layer_style_sample()),
+                        )
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            let next = CoverTextStyle {
-                                color: fill.into(),
-                                stroke: outline.map(Into::into),
-                                band: back.map(Into::into),
-                                font: font.clone(),
-                            };
-                            this.edit_cover_layer(
-                                index,
-                                layer,
-                                window,
-                                cx,
-                                move |layers, layer| {
-                                    layers[layer].kind.set_text_style(next);
-                                    layers[layer].stroke_width = None;
-                                    layers[layer].band_opacity = None;
-                                },
-                            );
+                            this.apply_word_art_preset(index, layer, preset, window, cx)
                         }))
-                });
-            let current_font = style.font.clone().unwrap_or_else(|| COVER_FONTS[0].into());
-            let fonts = COVER_FONTS
-                .iter()
-                .filter(|family| cap_rendering::font_family_available(family))
-                .map(|family| {
-                    let family = *family;
-                    let style = style.clone();
-                    ui::EditorButton::plain(
-                        &theme,
-                        gpui::ElementId::Name(format!("cover-font-{family}").into()),
-                    )
-                    .choice(&theme)
-                    .height(px(26.))
-                    .text_size(px(12.))
-                    .label(crate::editor_tabs::font_option_label(family))
-                    .pressed(current_font == family)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let mut next = style.clone();
-                        next.font = (family != COVER_FONTS[0]).then(|| family.to_owned());
-                        this.edit_cover_layer(index, layer, window, cx, move |layers, layer| {
-                            layers[layer].kind.set_text_style(next);
-                        });
-                    }))
-                });
-            body = body
-                .child(self.render_field_input(field, Some(52.)))
-                .child(div().flex().gap(px(6.)).children(styles))
-                .child(div().flex().flex_wrap().gap(px(6.)).children(fonts));
-            body = body.child(
-                ui::EditorButton::plain(&theme, "cover-custom-text")
-                    .outlined(&theme)
-                    .label(tr::editor::cover_controls::custom())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_cover_text_dialog(index, layer, window, cx);
-                    })),
+                }),
             );
+
+            let current_font = style.font.as_deref().unwrap_or("Noto Sans SC");
+            let font_dropdown = self.menu_select_owned(
+                crate::editor_tabs::SidebarMenu::CoverFontFamily(index, layer),
+                "cover-inline-font".into(),
+                crate::editor_panels::font_family_label(current_font).into(),
+                cx,
+            );
+            let align = item.align.unwrap_or(TextAlign::Center);
+            let weight = item.font_weight.unwrap_or(900.0);
+            let shadow = item.shadow.unwrap_or(0.0);
+            let glow = item.glow.unwrap_or(0.0);
+            let spacing = item.letter_spacing.unwrap_or(0.0);
+            let line_h = item.line_height.unwrap_or(1.15);
+            let band_mode = if style.band.is_none() {
+                None
+            } else {
+                Some(item.background_style.unwrap_or(TextBackgroundStyle::Box))
+            };
+            let adv_open = self.sidebar.title_cards.layers.advanced_style_open;
+            let active_fx_count = usize::from(item.gradient_color.is_some())
+                + usize::from(style.stroke.is_some() && item.stroke_width.unwrap_or(0.0) > 0.0)
+                + usize::from(shadow > 0.05)
+                + usize::from(glow > 0.05)
+                + usize::from(style.band.is_some());
+            let adv_header = div()
+                .id("cover-adv-style-toggle")
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .bg(Hsla::from(theme.editor.card))
+                .border_1()
+                .border_color(Hsla::from(theme.editor.line))
+                .cursor_pointer()
+                .hover(|el| el.bg(Hsla::from(theme.editor.ctl_hover)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.sidebar.title_cards.layers.advanced_style_open =
+                        !this.sidebar.title_cards.layers.advanced_style_open;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(Hsla::from(theme.editor.text_1))
+                        .child(tr::editor::cover_templates::advanced_style()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .children((active_fx_count > 0).then(|| {
+                            div()
+                                .text_size(px(10.))
+                                .text_color(Hsla::from(theme.editor.text_2))
+                                .child(format!("{active_fx_count}"))
+                        }))
+                        .child(
+                            gpui::svg()
+                                .path(if adv_open {
+                                    "icons/chevron-up.svg"
+                                } else {
+                                    "icons/chevron-down.svg"
+                                })
+                                .size(px(12.))
+                                .text_color(Hsla::from(theme.editor.text_2)),
+                        ),
+                );
+            body = body
+                .child(self.render_field_input(field, Some(48.)))
+                .child(word_art)
+                .child(
+                    ui::Field::stacked(&theme, tr::editor::cover_controls::font())
+                        .child(font_dropdown),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                ui::Field::stacked(&theme, tr::editor::cover_controls::font_size())
+                                    .child(self.render_number_field(
+                                        FieldKey::CoverTextSize(index, layer),
+                                        "px",
+                                        64.,
+                                    )),
+                            ),
+                        )
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                ui::Field::stacked(&theme, tr::editor::cover_controls::align())
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap(px(4.))
+                                            .child(
+                                                ui::EditorButton::plain(&theme, "cover-align-l")
+                                                    .choice(&theme)
+                                                    .grow()
+                                                    .height(px(28.))
+                                                    .left_icon("icons/align-left.svg")
+                                                    .icon_size(px(13.))
+                                                    .pressed(align == TextAlign::Left)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.edit_cover_layer(
+                                                                index,
+                                                                layer,
+                                                                window,
+                                                                cx,
+                                                                |layers, l| {
+                                                                    layers[l].align =
+                                                                        Some(TextAlign::Left);
+                                                                },
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                ui::EditorButton::plain(&theme, "cover-align-c")
+                                                    .choice(&theme)
+                                                    .grow()
+                                                    .height(px(28.))
+                                                    .left_icon("icons/align-center.svg")
+                                                    .icon_size(px(13.))
+                                                    .pressed(align == TextAlign::Center)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.edit_cover_layer(
+                                                                index,
+                                                                layer,
+                                                                window,
+                                                                cx,
+                                                                |layers, l| {
+                                                                    layers[l].align =
+                                                                        Some(TextAlign::Center);
+                                                                },
+                                                            );
+                                                        },
+                                                    )),
+                                            )
+                                            .child(
+                                                ui::EditorButton::plain(&theme, "cover-align-r")
+                                                    .choice(&theme)
+                                                    .grow()
+                                                    .height(px(28.))
+                                                    .left_icon("icons/align-right.svg")
+                                                    .icon_size(px(13.))
+                                                    .pressed(align == TextAlign::Right)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.edit_cover_layer(
+                                                                index,
+                                                                layer,
+                                                                window,
+                                                                cx,
+                                                                |layers, l| {
+                                                                    layers[l].align =
+                                                                        Some(TextAlign::Right);
+                                                                },
+                                                            );
+                                                        },
+                                                    )),
+                                            ),
+                                    ),
+                            ),
+                        ),
+                )
+                .child(
+                    ui::Field::stacked(&theme, tr::editor::cover_controls::text_color()).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(div().flex().gap(px(4.)).children(
+                                QUICK_TEXT_COLORS.iter().enumerate().map(|(ci, color_hex)| {
+                                    let active = style.color.eq_ignore_ascii_case(color_hex);
+                                    let color_hex = *color_hex;
+                                    div()
+                                        .id(SharedString::from(format!("cover-txt-swatch-{ci}")))
+                                        .flex_1()
+                                        .h(px(20.))
+                                        .rounded(px(4.))
+                                        .bg(hex(color_hex))
+                                        .border_1()
+                                        .border_color(if active {
+                                            Hsla::from(theme.editor.accent)
+                                        } else {
+                                            Hsla::from(theme.editor.line)
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.edit_cover_appearance(
+                                                index,
+                                                layer,
+                                                window,
+                                                cx,
+                                                move |item, s| {
+                                                    s.color = color_hex.into();
+                                                    item.gradient_color = None;
+                                                    if crate::cover_templates::hex_is_dark(
+                                                        color_hex,
+                                                    ) {
+                                                        item.shadow = None;
+                                                    }
+                                                },
+                                            );
+                                        }))
+                                }),
+                            ))
+                            .child(self.render_color_input(
+                                ColorTarget::CoverText(index, layer),
+                                &style.color,
+                                cx,
+                            )),
+                    ),
+                )
+                .child(adv_header)
+                .when(adv_open, |body| {
+                    body.child(
+                        div()
+                            .flex()
+                            .gap(px(4.))
+                            .children(
+                                [
+                                    (400.0_f32, "400"),
+                                    (600.0, "600"),
+                                    (800.0, "800"),
+                                    (900.0, "900"),
+                                ]
+                                .into_iter()
+                                .map(|(w, lbl)| {
+                                    small(
+                                        SharedString::from(format!("cover-wt-{lbl}")),
+                                        lbl,
+                                        (weight - w).abs() < 25.0,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.edit_cover_layer(
+                                                index,
+                                                layer,
+                                                window,
+                                                cx,
+                                                move |layers, l| {
+                                                    layers[l].font_weight = Some(w);
+                                                },
+                                            );
+                                        },
+                                    ))
+                                }),
+                            )
+                            .child(small("cover-italic".into(), "I", item.italic).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.edit_cover_layer(index, layer, window, cx, |layers, l| {
+                                        layers[l].italic = !layers[l].italic;
+                                    });
+                                }),
+                            )),
+                    )
+                    .child(
+                        ui::Field::stacked(&theme, tr::editor::cover_controls::text_grad()).child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.))
+                                .child(
+                                    ui::Toggle::plain(
+                                        &theme,
+                                        "cover-text-grad-toggle",
+                                        item.gradient_color.is_some(),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.edit_cover_layer(
+                                                index,
+                                                layer,
+                                                window,
+                                                cx,
+                                                |layers, l| {
+                                                    layers[l].gradient_color =
+                                                        if layers[l].gradient_color.is_some() {
+                                                            None
+                                                        } else {
+                                                            Some("#F5C518".into())
+                                                        };
+                                                },
+                                            );
+                                        },
+                                    )),
+                                )
+                                .children(item.gradient_color.as_deref().map(|g| {
+                                    div().flex_1().min_w_0().child(self.render_color_input(
+                                        ColorTarget::CoverTextGradient(index, layer),
+                                        g,
+                                        cx,
+                                    ))
+                                })),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    ui::Field::stacked(
+                                        &theme,
+                                        tr::editor::cover_controls::stroke_color(),
+                                    )
+                                    .child(
+                                        self.render_color_input(
+                                            ColorTarget::CoverStroke(index, layer),
+                                            style.stroke.as_deref().unwrap_or("#111111"),
+                                            cx,
+                                        ),
+                                    ),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    ui::Field::stacked(
+                                        &theme,
+                                        tr::editor::cover_controls::stroke_width(),
+                                    )
+                                    .child(
+                                        self.render_number_field(
+                                            FieldKey::CoverStrokeWidth(index, layer),
+                                            "px",
+                                            64.,
+                                        ),
+                                    ),
+                                ),
+                            ),
+                    )
+                    .child(
+                        ui::Field::stacked(&theme, tr::editor::cover_controls::shadow()).child(
+                            div().flex().gap(px(4.)).children(
+                                [
+                                    (0.0_f32, tr::editor::cover_controls::level_off()),
+                                    (0.35, tr::editor::cover_controls::level_soft()),
+                                    (0.6, tr::editor::cover_controls::level_mid()),
+                                    (0.9, tr::editor::cover_controls::level_strong()),
+                                ]
+                                .into_iter()
+                                .map(|(v, lbl)| {
+                                    small(
+                                        SharedString::from(format!(
+                                            "cover-sh-{}",
+                                            (v * 100.) as u32
+                                        )),
+                                        lbl,
+                                        (shadow - v).abs() < 0.12,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.edit_cover_layer(
+                                                index,
+                                                layer,
+                                                window,
+                                                cx,
+                                                move |layers, l| {
+                                                    layers[l].shadow = (v > 0.01).then_some(v);
+                                                },
+                                            );
+                                        },
+                                    ))
+                                }),
+                            ),
+                        ),
+                    )
+                    .child(
+                        ui::Field::stacked(&theme, tr::editor::cover_controls::glow()).child(
+                            div().flex().gap(px(4.)).children(
+                                [
+                                    (0.0_f32, tr::editor::cover_controls::level_off()),
+                                    (0.35, tr::editor::cover_controls::level_soft()),
+                                    (0.7, tr::editor::cover_controls::level_strong()),
+                                ]
+                                .into_iter()
+                                .map(|(v, lbl)| {
+                                    small(
+                                        SharedString::from(format!(
+                                            "cover-gl-{}",
+                                            (v * 100.) as u32
+                                        )),
+                                        lbl,
+                                        (glow - v).abs() < 0.12,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.edit_cover_layer(
+                                                index,
+                                                layer,
+                                                window,
+                                                cx,
+                                                move |layers, l| {
+                                                    layers[l].glow = (v > 0.01).then_some(v);
+                                                },
+                                            );
+                                        },
+                                    ))
+                                }),
+                            ),
+                        ),
+                    )
+                    .child(
+                        ui::Field::stacked(&theme, tr::editor::cover_controls::background()).child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(
+                                    div().flex().gap(px(4.)).children(
+                                        [
+                                            (None, tr::editor::cover_controls::level_off()),
+                                            (
+                                                Some(TextBackgroundStyle::Box),
+                                                tr::editor::cover_controls::band_box(),
+                                            ),
+                                            (
+                                                Some(TextBackgroundStyle::Pill),
+                                                tr::editor::cover_controls::band_pill(),
+                                            ),
+                                            (
+                                                Some(TextBackgroundStyle::Highlight),
+                                                tr::editor::cover_controls::band_highlight(),
+                                            ),
+                                        ]
+                                        .into_iter()
+                                        .map(
+                                            |(mode, lbl)| {
+                                                small(
+                                                    SharedString::from(format!(
+                                                        "cover-band-{mode:?}"
+                                                    )),
+                                                    lbl,
+                                                    band_mode == mode,
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.edit_cover_appearance(
+                                                            index,
+                                                            layer,
+                                                            window,
+                                                            cx,
+                                                            move |item, s| match mode {
+                                                                None => {
+                                                                    s.band = None;
+                                                                    item.background_style = None;
+                                                                }
+                                                                Some(bg_style) => {
+                                                                    if s.band.is_none() {
+                                                                        s.band =
+                                                                            Some("#FACC15".into());
+                                                                    }
+                                                                    if item.band_opacity.is_none() {
+                                                                        item.band_opacity =
+                                                                            Some(0.95);
+                                                                    }
+                                                                    item.background_style =
+                                                                        Some(bg_style);
+                                                                }
+                                                            },
+                                                        );
+                                                    },
+                                                ))
+                                            },
+                                        ),
+                                    ),
+                                )
+                                .children(style.band.as_deref().map(|band| {
+                                    div()
+                                        .flex()
+                                        .gap(px(8.))
+                                        .child(div().flex_1().min_w_0().child(
+                                            self.render_color_input(
+                                                ColorTarget::CoverBackground(index, layer),
+                                                band,
+                                                cx,
+                                            ),
+                                        ))
+                                        .child(div().flex_none().child(self.render_number_field(
+                                            FieldKey::CoverBackgroundOpacity(index, layer),
+                                            "%",
+                                            60.,
+                                        )))
+                                })),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    ui::Field::stacked(
+                                        &theme,
+                                        tr::editor::cover_controls::letter_spacing(),
+                                    )
+                                    .child(
+                                        div().flex().gap(px(4.)).children(
+                                            [
+                                                (-1.0_f32, tr::editor::cover_controls::tight()),
+                                                (0.0, tr::editor::cover_controls::normal()),
+                                                (3.0, tr::editor::cover_controls::wide()),
+                                            ]
+                                            .into_iter()
+                                            .map(
+                                                |(v, lbl)| {
+                                                    small(
+                                                        SharedString::from(format!(
+                                                            "cover-ls-{lbl}"
+                                                        )),
+                                                        lbl,
+                                                        (spacing - v).abs() < 0.6,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.edit_cover_layer(
+                                                                index,
+                                                                layer,
+                                                                window,
+                                                                cx,
+                                                                move |layers, l| {
+                                                                    layers[l].letter_spacing =
+                                                                        (v.abs() > 0.01)
+                                                                            .then_some(v);
+                                                                },
+                                                            );
+                                                        },
+                                                    ))
+                                                },
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            )
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    ui::Field::stacked(
+                                        &theme,
+                                        tr::editor::cover_controls::line_height(),
+                                    )
+                                    .child(
+                                        div().flex().gap(px(4.)).children(
+                                            [
+                                                (1.05_f32, tr::editor::cover_controls::tight()),
+                                                (1.18, tr::editor::cover_controls::normal()),
+                                                (1.38, tr::editor::cover_controls::wide()),
+                                            ]
+                                            .into_iter()
+                                            .map(
+                                                |(v, lbl)| {
+                                                    small(
+                                                        SharedString::from(format!(
+                                                            "cover-lh-{lbl}"
+                                                        )),
+                                                        lbl,
+                                                        (line_h - v).abs() < 0.06,
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.edit_cover_layer(
+                                                                index,
+                                                                layer,
+                                                                window,
+                                                                cx,
+                                                                move |layers, l| {
+                                                                    layers[l].line_height = Some(v);
+                                                                },
+                                                            );
+                                                        },
+                                                    ))
+                                                },
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                    )
+                });
         }
         if let CoverLayerKind::Image {
             persona: Some(reference),
@@ -1403,7 +3039,7 @@ impl EditorWindow {
                 .iter()
                 .find(|pose| pose.file == reference.file)
                 .map(|pose| pose.outfit.clone());
-            let grid = div().grid().grid_cols(6).gap(px(4.)).children(
+            let grid = div().grid().grid_cols(5).gap(px(4.)).children(
                 persona
                     .manifest
                     .poses
@@ -1448,118 +3084,112 @@ impl EditorWindow {
                 ui::Field::stacked(&theme, tr::editor::cover_templates::change_pose()).child(grid),
             );
         }
-        let small = |id: &'static str, label: &'static str| {
-            ui::EditorButton::plain(&theme, id)
-                .outlined(&theme)
-                .grow()
-                .height(px(28.))
-                .text_size(px(12.))
-                .label(label)
-        };
-        let mut actions = div().flex().gap(px(6.));
         if matches!(item.kind, CoverLayerKind::Image { .. }) {
             body = body.child(
                 div()
                     .flex()
                     .gap(px(6.))
                     .child(
-                        small("cover-layer-crop", tr::editor::crop::title()).on_click(cx.listener(
-                            move |this, _, window, cx| {
+                        ui::EditorButton::plain(&theme, "cover-layer-crop")
+                            .outlined(&theme)
+                            .grow()
+                            .height(px(28.))
+                            .text_size(px(12.))
+                            .left_icon("icons/crop.svg")
+                            .icon_size(px(12.))
+                            .label(tr::editor::crop::title())
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_cover_image_crop(element, window, cx)
-                            },
-                        )),
+                            })),
                     )
                     .child(
-                        small("cover-layer-lock", tr::editor::cover_controls::lock()).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.toggle_cover_lock(element, window, cx)
-                            }),
-                        ),
+                        ui::EditorButton::plain(&theme, "cover-layer-flip")
+                            .outlined(&theme)
+                            .grow()
+                            .height(px(28.))
+                            .text_size(px(12.))
+                            .left_icon("icons/flip-horizontal-2.svg")
+                            .icon_size(px(12.))
+                            .label(tr::editor::title_cards::layer_flip())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_cover_layer(index, layer, window, cx, |layers, layer| {
+                                    if let CoverLayerKind::Image { mirror, .. } =
+                                        &mut layers[layer].kind
+                                    {
+                                        *mirror = !*mirror;
+                                    }
+                                });
+                            })),
                     ),
             );
-
-            actions = actions.child(
-                small("cover-layer-flip", tr::editor::title_cards::layer_flip()).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.edit_cover_layer(index, layer, window, cx, |layers, layer| {
-                            if let CoverLayerKind::Image { mirror, .. } = &mut layers[layer].kind {
-                                *mirror = !*mirror;
-                            }
-                        });
-                    }),
-                ),
-            );
         }
-        body = body.child(
-            div()
-                .flex()
-                .gap(px(6.))
-                .child(
-                    small(
-                        "cover-layer-center-h",
-                        tr::editor::cover_templates::center_h(),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_cover_layer(index, layer, window, cx, |layers, layer| {
-                            layers[layer].pose.center.x = 0.5;
-                        });
-                    })),
-                )
-                .child(
-                    small(
-                        "cover-layer-center-v",
-                        tr::editor::cover_templates::center_v(),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.edit_cover_layer(index, layer, window, cx, |layers, layer| {
-                            layers[layer].pose.center.y = 0.5;
-                        });
-                    })),
-                ),
-        );
-        actions = actions
+        let opacity = item.pose.opacity;
+        body = body
             .child(
-                small("cover-layer-front", tr::editor::title_cards::layer_front()).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        let last = this
-                            .project
-                            .timeline
-                            .as_ref()
-                            .and_then(|timeline| timeline.text_segments.get(index))
-                            .and_then(|segment| segment.title_card.as_ref())
-                            .map_or(0, |card| card.layers.len().saturating_sub(1));
-                        this.edit_cover_layer(index, layer, window, cx, |layers, layer| {
-                            let item = layers.remove(layer);
-                            layers.push(item);
-                        });
-                        this.canvas_selection = Some(CanvasSelection::CoverLayer(index, last));
-                    }),
+                ui::Field::stacked(&theme, tr::editor::cover_controls::layer_opacity()).child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .children([1.0_f32, 0.85, 0.7, 0.5].into_iter().map(|v| {
+                            let pct = (v * 100.0).round() as u32;
+                            small(
+                                SharedString::from(format!("cover-op-{pct}")),
+                                match pct {
+                                    100 => "100%",
+                                    85 => "85%",
+                                    70 => "70%",
+                                    _ => "50%",
+                                },
+                                (opacity - v).abs() < 0.05,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.edit_cover_layer(
+                                        index,
+                                        layer,
+                                        window,
+                                        cx,
+                                        move |layers, l| {
+                                            layers[l].pose.opacity = v;
+                                        },
+                                    );
+                                },
+                            ))
+                        })),
                 ),
             )
             .child(
-                small(
-                    "cover-layer-back",
-                    tr::editor::cover_templates::layer_back(),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.edit_cover_layer(index, layer, window, cx, |layers, layer| {
-                        let item = layers.remove(layer);
-                        layers.insert(0, item);
-                    });
-                    this.canvas_selection = Some(CanvasSelection::CoverLayer(index, 0));
-                })),
-            )
-            .child(
-                small(
-                    "cover-layer-delete",
-                    tr::editor::title_cards::layer_delete(),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.canvas_selection = Some(CanvasSelection::CoverLayer(index, layer));
-                    this.delete_cover_selection(window, cx);
-                })),
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(
+                        ui::EditorButton::plain(&theme, "cover-layer-center-h")
+                            .outlined(&theme)
+                            .grow()
+                            .height(px(26.))
+                            .text_size(px(11.))
+                            .label(tr::editor::cover_templates::center_h())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_cover_layer(index, layer, window, cx, |layers, layer| {
+                                    layers[layer].pose.center.x = 0.5;
+                                });
+                            })),
+                    )
+                    .child(
+                        ui::EditorButton::plain(&theme, "cover-layer-center-v")
+                            .outlined(&theme)
+                            .grow()
+                            .height(px(26.))
+                            .text_size(px(11.))
+                            .label(tr::editor::cover_templates::center_v())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.edit_cover_layer(index, layer, window, cx, |layers, layer| {
+                                    layers[layer].pose.center.y = 0.5;
+                                });
+                            })),
+                    ),
             );
-        body.child(actions).into_any_element()
+        body.into_any_element()
     }
 }
 

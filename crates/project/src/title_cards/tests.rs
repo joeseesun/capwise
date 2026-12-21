@@ -416,6 +416,8 @@ fn project_roundtrip_preserves_card_identity_background_and_fractional_hold() {
         fit: TitleCardImageFit::Cover,
         focus: XY::new(0.3, 0.6),
         dim: 0.25,
+        scrim: 0.0,
+        scrim_angle: 180.0,
     };
     project.upsert_title_card(outro).unwrap();
     let encoded = value(&project);
@@ -663,4 +665,86 @@ fn a_card_has_at_most_one_title_layer_and_v1_layers_still_read() {
     data["titleCard"]["layers"][1] = json!({"id": "x", "pose": pose,
         "kind": {"type": "image", "path": "content/images/p.png", "persona": {"persona": "../x", "file": "a"}}});
     assert!(serde_json::from_value::<TextSegment>(data).is_err());
+}
+
+#[test]
+fn gradient_background_scrim_and_rich_cover_typography_roundtrip_and_validate() {
+    let mut segment = card(TitleCardRole::Intro, 2.0);
+    segment.title_card.as_mut().unwrap().background = TitleCardBackground::Gradient {
+        from: "#0F172A".into(),
+        to: "#312E81".into(),
+        angle: 135.0,
+        noise: 15.0,
+    };
+    let mut layer = CoverLayer::new(
+        LayerPose {
+            center: XY::new(0.5, 0.5),
+            size: XY::new(0.7, 0.25),
+            rotation: 0.0,
+            opacity: 0.95,
+        },
+        CoverLayerKind::Title {
+            color: "#FFFFFF".into(),
+            stroke: Some("#111111".into()),
+            band: Some("#FACC15".into()),
+            font: Some("LXGW WenKai Lite".into()),
+        },
+    );
+    layer.hidden = false;
+    layer.align = Some(TextAlign::Left);
+    layer.font_weight = Some(800.0);
+    layer.italic = true;
+    layer.letter_spacing = Some(2.0);
+    layer.line_height = Some(1.25);
+    layer.shadow = Some(0.6);
+    layer.glow = Some(0.3);
+    layer.gradient_color = Some("#38BDF8".into());
+    layer.background_style = Some(TextBackgroundStyle::Pill);
+    segment.title_card.as_mut().unwrap().layers.push(layer);
+
+    let encoded = value(&segment);
+    let reopened: TextSegment = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(reopened, segment);
+
+    let mut bad = encoded.clone();
+    bad["titleCard"]["background"]["angle"] = json!(400.0);
+    assert!(serde_json::from_value::<TextSegment>(bad).is_err());
+
+    let mut bad = encoded.clone();
+    bad["titleCard"]["layers"][0]["shadow"] = json!(1.5);
+    assert!(serde_json::from_value::<TextSegment>(bad).is_err());
+
+    let mut bad = encoded;
+    bad["titleCard"]["layers"][0]["gradientColor"] = json!("blue");
+    assert!(serde_json::from_value::<TextSegment>(bad).is_err());
+
+    let legacy_image = json!({
+        "type": "projectImage",
+        "path": "content/images/bg.png",
+        "dim": 0.2
+    });
+    let bg: TitleCardBackground = serde_json::from_value(legacy_image).unwrap();
+    assert!(matches!(
+        bg,
+        TitleCardBackground::ProjectImage { scrim, scrim_angle, .. }
+            if scrim == 0.0 && scrim_angle == 180.0
+    ));
+}
+
+#[test]
+fn silk_background_roundtrips_with_default_and_custom_config() {
+    let mut segment = card(TitleCardRole::Intro, 2.0);
+    segment.title_card.as_mut().unwrap().background = TitleCardBackground::Silk {
+        config: crate::AnimatedGradientConfig::default(),
+    };
+    let encoded = value(&segment);
+    let reopened: TextSegment = serde_json::from_value(encoded).unwrap();
+    assert!(matches!(
+        reopened.title_card.unwrap().background,
+        TitleCardBackground::Silk { .. }
+    ));
+
+    let minimal = json!({ "type": "silk" });
+    let bg: TitleCardBackground = serde_json::from_value(minimal).unwrap();
+    assert!(matches!(bg, TitleCardBackground::Silk { .. }));
 }

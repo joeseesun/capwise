@@ -35,7 +35,9 @@ pub struct TranslationUi {
     language: usize,
     custom_language: Option<Entity<ui::TextInputState>>,
     _custom_subscription: Option<gpui::Subscription>,
+    _custom_observe: Option<gpui::Subscription>,
     _edit_subscription: Option<gpui::Subscription>,
+    _edit_observe: Option<gpui::Subscription>,
     page: usize,
     edit: Option<(String, String, Entity<ui::TextInputState>)>,
 }
@@ -933,6 +935,10 @@ impl EditorWindow {
                     input.set_placeholder(tr::editor::translation::custom_language_hint());
                     input
                 });
+                self.sidebar.caption_translation._custom_observe = Some(cx.observe(&input, {
+                    let sidebar = self.sidebar_view.clone();
+                    move |_, _, cx| sidebar.update(cx, |_, cx| cx.notify())
+                }));
                 self.sidebar.caption_translation._custom_subscription =
                     Some(cx.subscribe(&input, |this, _, event, cx| {
                         if *event == ui::TextInputEvent::Changed {
@@ -1088,6 +1094,11 @@ impl EditorWindow {
                                     input.set_text(value, cx);
                                     input
                                 });
+                                this.sidebar.caption_translation._edit_observe =
+                                    Some(cx.observe(&input, {
+                                        let sidebar = this.sidebar_view.clone();
+                                        move |_, _, cx| sidebar.update(cx, |_, cx| cx.notify())
+                                    }));
                                 this.sidebar.caption_translation._edit_subscription =
                                     Some(cx.subscribe(&input, |this, _, event, cx| {
                                         if *event == ui::TextInputEvent::Changed {

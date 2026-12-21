@@ -4,6 +4,7 @@ use crate::i18n::tr;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum QuickTask {
+    RoughCut,
     Cover,
     Rewrite,
     Fillers,
@@ -11,7 +12,13 @@ pub(crate) enum QuickTask {
 }
 
 impl QuickTask {
-    pub(crate) const ALL: [Self; 4] = [Self::Cover, Self::Rewrite, Self::Fillers, Self::Translate];
+    pub(crate) const ALL: [Self; 5] = [
+        Self::RoughCut,
+        Self::Cover,
+        Self::Rewrite,
+        Self::Fillers,
+        Self::Translate,
+    ];
 
     pub(crate) fn for_label(label: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|task| task.label() == label)
@@ -19,6 +26,7 @@ impl QuickTask {
 
     pub(crate) fn id(self) -> &'static str {
         match self {
+            Self::RoughCut => "rough_cut",
             Self::Cover => "cover",
             Self::Rewrite => "rewrite",
             Self::Fillers => "fillers",
@@ -28,6 +36,7 @@ impl QuickTask {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::RoughCut => tr::editor::review::rough_cut::quick_task(),
             Self::Cover => tr::editor::assistant::suggest_cover(),
             Self::Rewrite => tr::editor::assistant::suggest_rewrite(),
             Self::Fillers => tr::editor::assistant::suggest_fillers(),
@@ -37,11 +46,14 @@ impl QuickTask {
 
     pub(crate) fn instructions(self) -> &'static str {
         match self {
+            Self::RoughCut => {
+                "Inspect rough_cut.words (array of [word_index, word_text]) and rough_cut.pauses in the supplied project context, and propose one dialogue_cut operation to produce a clean rough cut for review. Identify: (1) false starts, stutters, and redundant retakes where the speaker repeats or corrects a line (kind: \"retake\", needs_review: true); (2) isolated meaningless filler words (kind: \"filler\", needs_review: false); (3) off-topic production remarks or asides (kind: \"off_topic\", needs_review: true); (4) dead-air pauses from rough_cut.pauses with keep_seconds around 0.35 (kind: \"pause\", start_word: after_word, end_word: next_word, needs_review: false). NEVER propose cutting a pause where has_clicks is true or has_speech_sound is true. Reference only exact word indices from rough_cut, never timestamps, and write a concise plain-language reason in the user's language for each cut."
+            }
             Self::Cover => {
                 "Create a cover proposal grounded in the supplied captions and existing intro. Write a short, punchy title (at most 12 Chinese characters or 6 English words) and a brief for the cover picture: visual style, background, scene, palette and lighting, with no words or people in it. The app lays the title, the presenter and any stickers over the picture itself, so never describe lettering or a person in the brief. Preserve an existing duration; new covers default to one second. If the topic cannot be inferred, ask one concise question instead of inventing a subject. Return a cover brief for review; do not claim to have generated an image."
             }
             Self::Rewrite => {
-                "Polish only the supplied editable subtitles. Correct obvious transcription errors, punctuation and awkward phrasing with minimal edits. Preserve the speaker's meaning, tone, names, numbers, negations and logical sequence. Use caption_words for timed words and caption_text only for sources without words. Preserve word slots and timing; omit unchanged and already-hidden words. Do not edit translations, audio, video or styles. Describe the actual scope and stage a reviewable proposal."
+                "Polish only the supplied editable subtitles. Correct obvious transcription errors, punctuation and awkward phrasing with minimal edits. Preserve the speaker's meaning, tone, names, numbers, negations and logical sequence, and keep existing proper nouns, product/brand names, and English technical terms unchanged unless unmistakably garbled. Use caption_words for timed words and caption_text only for sources without words. Preserve word slots and timing; omit unchanged and already-hidden words. Do not edit translations, audio, video or styles. Describe the actual scope and stage a reviewable proposal."
             }
             Self::Fillers => {
                 "Remove only meaningless hesitation from the supplied subtitles. Use caption_words with hidden=true only for words explicitly marked can_hide=true. Copy the exact id, index and before text; keep after identical to before. Never remove negations, numbers, affirmative replies, meaningful repetitions, sequential then, or referring that. Omit already hidden words. If there are no eligible fillers, return no operations and explain that no safely removable fillers were found in the supplied subtitles. This edits subtitles only, not speech or media. Never claim to have listened to audio or processed captions outside this batch."

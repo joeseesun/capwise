@@ -771,7 +771,10 @@ pub enum ColorTarget {
     TextColor(usize),
     TextBackground(usize),
     TitleCardBackground(usize),
+    TitleCardGradientFrom(usize),
+    TitleCardGradientTo(usize),
     CoverText(usize, usize),
+    CoverTextGradient(usize, usize),
     CoverStroke(usize, usize),
     CoverBackground(usize, usize),
     /// The outline colour, only reachable while `stroke_width > 0`.
@@ -923,7 +926,7 @@ pub struct SidebarState {
     /// Decoded wallpaper thumbnails, keyed by catalogue id, and the task
     /// filling them in. Same shape as Recents: the grid paints its placeholders
     /// first and each tile replaces its own as it decodes.
-    wallpapers: HashMap<&'static str, Arc<RenderImage>>,
+    pub(crate) wallpapers: HashMap<&'static str, Arc<RenderImage>>,
     wallpaper_task: Option<gpui::Task<()>>,
     /// The `h-48` preview for the image and desktop panes, keyed by path so a
     /// stale decode cannot land on a newer selection.
@@ -1968,12 +1971,37 @@ impl EditorWindow {
                 .and_then(|segment| segment.title_card.as_ref())
                 .and_then(|card| match &card.background {
                     cap_project::TitleCardBackground::Solid { color } => Some(color.clone()),
-                    cap_project::TitleCardBackground::ProjectImage { .. } => None,
+                    cap_project::TitleCardBackground::Gradient { .. }
+                    | cap_project::TitleCardBackground::Silk { .. }
+                    | cap_project::TitleCardBackground::ProjectImage { .. } => None,
+                }),
+            ColorTarget::TitleCardGradientFrom(index) => self
+                .project
+                .timeline
+                .as_ref()
+                .and_then(|timeline| timeline.text_segments.get(index))
+                .and_then(|segment| segment.title_card.as_ref())
+                .and_then(|card| match &card.background {
+                    cap_project::TitleCardBackground::Gradient { from, .. } => Some(from.clone()),
+                    _ => None,
+                }),
+            ColorTarget::TitleCardGradientTo(index) => self
+                .project
+                .timeline
+                .as_ref()
+                .and_then(|timeline| timeline.text_segments.get(index))
+                .and_then(|segment| segment.title_card.as_ref())
+                .and_then(|card| match &card.background {
+                    cap_project::TitleCardBackground::Gradient { to, .. } => Some(to.clone()),
+                    _ => None,
                 }),
             ColorTarget::CoverText(index, layer) => self
                 .cover_appearance(index, layer)
                 .and_then(|item| item.kind.text_style())
                 .map(|style| style.color),
+            ColorTarget::CoverTextGradient(index, layer) => self
+                .cover_appearance(index, layer)
+                .and_then(|item| item.gradient_color.clone()),
             ColorTarget::CoverStroke(index, layer) => self
                 .cover_appearance(index, layer)
                 .and_then(|item| item.kind.text_style())
@@ -2161,23 +2189,53 @@ impl EditorWindow {
             }
             ColorTarget::TitleCardBackground(index) => {
                 self.update_title_card(index, window, cx, move |segment| {
-                    segment.title_card.as_mut().unwrap().background =
-                        cap_project::TitleCardBackground::Solid { color: hex };
+                    let is_dark = crate::cover_templates::hex_is_dark(&hex);
+                    let card = segment.title_card.as_mut().unwrap();
+                    card.background = cap_project::TitleCardBackground::Solid { color: hex };
+                    crate::cover_templates::adapt_cover_text_contrast(card, is_dark);
+                });
+            }
+            ColorTarget::TitleCardGradientFrom(index) | ColorTarget::TitleCardGradientTo(index) => {
+                let is_from = matches!(target, ColorTarget::TitleCardGradientFrom(_));
+                self.update_title_card(index, window, cx, move |segment| {
+                    let card = segment.title_card.as_mut().unwrap();
+                    if let cap_project::TitleCardBackground::Gradient { from, to, .. } =
+                        &mut card.background
+                    {
+                        if is_from {
+                            *from = hex;
+                        } else {
+                            *to = hex;
+                        }
+                    }
+                });
+            }
+            ColorTarget::CoverTextGradient(index, layer) => {
+                self.edit_cover_layer(index, layer, window, cx, move |layers, l| {
+                    if !layers[l].locked {
+                        layers[l].gradient_color = Some(hex);
+                    }
                 });
             }
             ColorTarget::CoverText(index, layer)
             | ColorTarget::CoverStroke(index, layer)
             | ColorTarget::CoverBackground(index, layer) => {
-                self.edit_cover_appearance(index, layer, cx, move |item, style| match target {
-                    ColorTarget::CoverText(..) => style.color = hex,
-                    ColorTarget::CoverBackground(..) => style.band = Some(hex),
-                    _ => {
-                        style.stroke = Some(hex);
-                        if item.stroke_width == Some(0.) {
-                            item.stroke_width = None;
+                self.edit_cover_appearance(
+                    index,
+                    layer,
+                    window,
+                    cx,
+                    move |item, style| match target {
+                        ColorTarget::CoverText(..) => style.color = hex,
+                        ColorTarget::CoverBackground(..) => style.band = Some(hex),
+                        _ => {
+                            style.stroke = Some(hex);
+                            if item.stroke_width == Some(0.) {
+                                item.stroke_width = None;
+                            }
                         }
-                    }
-                });
+                    },
+                );
             }
             ColorTarget::TextBackground(index) => {
                 self.edit_text_segment("text-background-color", index, window, cx, move |segment| {
@@ -2474,8 +2532,16 @@ impl EditorWindow {
     /// decodes fan out through `library::spawn_decode_pool` (cache hits are
     /// near-free, and a cold theme batch takes one image's latency instead of
     /// eighteen), landing in batches of whatever has finished per notify.
-    fn ensure_wallpapers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let theme = BACKGROUND_THEMES[self.sidebar.wallpaper_theme].0;
+    pub(crate) fn ensure_wallpapers_for_theme(
+        &mut self,
+        theme_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme = BACKGROUND_THEMES
+            .get(theme_index)
+            .unwrap_or(&BACKGROUND_THEMES[0])
+            .0;
         let wanted: Vec<&'static str> = wallpapers_for_theme(theme)
             .into_iter()
             .filter(|id| !self.sidebar.wallpapers.contains_key(id))
@@ -2504,6 +2570,10 @@ impl EditorWindow {
                 }
             }
         }));
+    }
+
+    fn ensure_wallpapers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_wallpapers_for_theme(self.sidebar.wallpaper_theme, window, cx);
     }
 
     /// The `h-48` preview the image and desktop panes show, decoded off the
