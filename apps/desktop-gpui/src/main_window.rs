@@ -1,4 +1,7 @@
-//! The main recording window.
+//! [INPUT]: 选区、设备就绪信号和可用磁盘空间。
+//! [OUTPUT]: 校验录制请求，向窗口协调器移交启动配置。
+//! [POS]: 主窗口在 Windows 上限时等待录制前检查。
+//! [PROTOCOL]: Update this header on change, then check AGENTS.md
 //!
 //! Every metric here is transcribed from the Tauri implementation
 //! (`apps/desktop/src/routes/(window-chrome)/new-main/index.tsx` and its
@@ -877,6 +880,22 @@ struct LibraryRow<T> {
     item: T,
     thumbnail: Option<std::sync::Arc<gpui::RenderImage>>,
     thumbnail_stale: bool,
+}
+
+const RECORDING_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+async fn recording_check<T>(
+    check: impl Future<Output = T>,
+    executor: &gpui::BackgroundExecutor,
+    windows: bool,
+) -> Result<T, gpui::Timeout> {
+    use gpui::FutureExt as _;
+
+    if windows {
+        check.with_timeout(RECORDING_CHECK_TIMEOUT, executor).await
+    } else {
+        Ok(check.await)
+    }
 }
 
 #[derive(Clone)]
@@ -2483,7 +2502,14 @@ impl MainWindow {
             .filter(|_| config.microphone.is_some())
         {
             cx.spawn(async move |this, cx| {
-                let microphone_available = ready.await.is_ok();
+                let microphone_available =
+                    match recording_check(ready, cx.background_executor(), cfg!(windows)).await {
+                        Ok(result) => result.is_ok(),
+                        Err(_) => {
+                            tracing::warn!("Microphone preflight timed out before recording");
+                            false
+                        }
+                    };
                 this.update(cx, |this, cx| {
                     this.start_after_microphone_check(config, permit, microphone_available, cx);
                 })
@@ -2646,10 +2672,14 @@ impl MainWindow {
         self.checking_storage = true;
         let main = cx.global::<app_windows::AppWindows>().main;
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async { recording::available_recording_storage() })
-                .await;
+            let executor = cx.background_executor();
+            let storage = executor.spawn(async { recording::available_recording_storage() });
+            let result = recording_check(storage, executor, cfg!(windows))
+                .await
+                .unwrap_or_else(|_| {
+                    tracing::warn!("Storage preflight timed out before recording");
+                    Err(std::io::ErrorKind::TimedOut.into())
+                });
             if !this
                 .update(cx, |this, cx| {
                     if !this.recording_start_is_current(&permit, cx) {
@@ -7421,6 +7451,28 @@ mod device_format_tests {
 #[cfg(test)]
 mod recording_start_permit_tests {
     use super::*;
+
+    #[gpui::test]
+    async fn timed_out_preflight_cannot_dispatch_a_late_success(cx: &mut gpui::TestAppContext) {
+        let (send, check) = tokio::sync::oneshot::channel::<()>();
+        let executor = cx.executor();
+        let started = executor.now();
+        assert!(recording_check(check, &executor, true).await.is_err());
+        assert!(executor.now().duration_since(started) >= RECORDING_CHECK_TIMEOUT);
+        assert!(send.send(()).is_err());
+    }
+
+    #[gpui::test]
+    async fn preflight_preserves_ready_results_and_device_errors(cx: &mut gpui::TestAppContext) {
+        let executor = cx.executor();
+        for windows in [true, false] {
+            for expected in [Ok(42), Err("offline")] {
+                let result =
+                    recording_check(std::future::ready(expected), &executor, windows).await;
+                assert_eq!(result.unwrap(), expected);
+            }
+        }
+    }
 
     #[test]
     fn start_dispatch_rejects_owned_inputs_before_any_side_effect() {
