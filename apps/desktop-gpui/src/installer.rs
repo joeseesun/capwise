@@ -17,8 +17,23 @@ use semver::Version;
 use serde::Deserialize;
 
 pub(crate) const RELEASES_PAGE_URL: &str = "https://github.com/joeseesun/capwise/releases";
-const UPDATE_MANIFEST_URL: &str =
+const PRIMARY_MANIFEST_BASE: &str = "https://capwise-updates.qiaomu.ai/channels/stable";
+const FALLBACK_MANIFEST_URL: &str =
     "https://github.com/joeseesun/capwise/releases/latest/download/latest.json";
+
+fn manifest_urls(platform: &str) -> Vec<String> {
+    if let Some(override_url) = std::env::var_os("CAPWISE_UPDATE_MANIFEST_URL")
+        .and_then(|value| value.into_string().ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    {
+        return vec![override_url];
+    }
+    vec![
+        format!("{PRIMARY_MANIFEST_BASE}/{platform}.json"),
+        FALLBACK_MANIFEST_URL.to_string(),
+    ]
+}
 /// The minisign public key every update must be signed with. The private half
 /// never enters the repository; see docs/release.md. An empty file means this
 /// build was made before the key existed, so it never looks for updates.
@@ -98,6 +113,8 @@ impl ArtifactKind {
 #[derive(Deserialize)]
 struct RemoteAsset {
     url: String,
+    #[serde(default)]
+    fallback_url: Option<String>,
     signature: String,
     #[serde(default)]
     deltas: HashMap<String, RemoteDelta>,
@@ -106,11 +123,11 @@ struct RemoteAsset {
 #[derive(Deserialize)]
 struct RemoteDelta {
     url: String,
+    #[serde(default)]
+    fallback_url: Option<String>,
     signature: String,
 }
 
-/// `latest.json` on the newest GitHub release: one version with an asset per
-/// update platform. A flat `url` and `signature` serve every platform.
 #[derive(Deserialize)]
 struct RemoteManifest {
     version: String,
@@ -128,6 +145,7 @@ struct RemoteManifest {
 pub(crate) struct Release {
     pub(crate) version: Version,
     pub(crate) url: String,
+    pub(crate) fallback_url: Option<String>,
     pub(crate) signature: String,
     pub(crate) notes: Option<String>,
     pub(crate) deltas: Vec<Delta>,
@@ -138,6 +156,7 @@ pub(crate) struct Release {
 pub(crate) struct Delta {
     pub(crate) from: Version,
     pub(crate) url: String,
+    pub(crate) fallback_url: Option<String>,
     pub(crate) signature: String,
 }
 
@@ -150,21 +169,28 @@ fn https_url(url: &str) -> Result<reqwest::Url, String> {
     Ok(url)
 }
 
+fn sanitize_fallback(raw: Option<String>, primary: &str) -> Option<String> {
+    raw.and_then(|value| https_url(&value).ok())
+        .map(String::from)
+        .filter(|value| value != primary)
+}
+
 fn parse_release(body: &[u8], platform: &str) -> Result<Option<Release>, String> {
     let mut remote: RemoteManifest = serde_json::from_slice(body)
         .map_err(|error| format!("Invalid update response: {error}"))?;
     let version = Version::parse(remote.version.trim().trim_start_matches('v'))
         .map_err(|error| format!("Invalid update version {:?}: {error}", remote.version))?;
-    let (url, signature, deltas) = match remote.platforms.remove(platform) {
-        Some(asset) => (asset.url, asset.signature, asset.deltas),
+    let (url, fallback_url, signature, deltas) = match remote.platforms.remove(platform) {
+        Some(asset) => (asset.url, asset.fallback_url, asset.signature, asset.deltas),
         None if remote.platforms.is_empty() => match (remote.url, remote.signature) {
-            (Some(url), Some(signature)) => (url, signature, HashMap::new()),
+            (Some(url), Some(signature)) => (url, None, signature, HashMap::new()),
             (None, _) => return Err("The update has no download URL".to_string()),
             (_, None) => return Err("The update has no signature".to_string()),
         },
         None => return Ok(None),
     };
-    let url = https_url(&url)?;
+    let url: String = https_url(&url)?.into();
+    let fallback_url = sanitize_fallback(fallback_url, &url);
     if signature.trim().is_empty() {
         return Err("The update has no signature".to_string());
     }
@@ -172,11 +198,13 @@ fn parse_release(body: &[u8], platform: &str) -> Result<Option<Release>, String>
         .into_iter()
         .filter_map(|(from, delta)| {
             let from = Version::parse(from.trim().trim_start_matches('v')).ok()?;
-            let url = https_url(&delta.url).ok()?;
+            let url: String = https_url(&delta.url).ok()?.into();
+            let fallback_url = sanitize_fallback(delta.fallback_url, &url);
             let signature = delta.signature.trim();
             (!signature.is_empty()).then(|| Delta {
                 from,
-                url: url.into(),
+                url,
+                fallback_url,
                 signature: signature.to_string(),
             })
         })
@@ -184,7 +212,8 @@ fn parse_release(body: &[u8], platform: &str) -> Result<Option<Release>, String>
     deltas.sort_by(|a, b| a.from.cmp(&b.from));
     Ok(Some(Release {
         version,
-        url: url.into(),
+        url,
+        fallback_url,
         signature: signature.trim().to_string(),
         notes: remote.notes.filter(|notes| !notes.trim().is_empty()),
         deltas,
@@ -203,20 +232,19 @@ fn client() -> Result<reqwest::Client, String> {
         .map_err(|error| error.to_string())
 }
 
-pub(crate) async fn fetch_release() -> Result<Option<Release>, String> {
-    if !updates_configured() {
-        return Err("This build has no update signing key".to_string());
-    }
-    let platform = update_platform()?;
-    let response = client()?
-        .get(UPDATE_MANIFEST_URL)
+async fn fetch_release_from(
+    http: &reqwest::Client,
+    url: &str,
+    platform: &str,
+) -> Result<Option<Release>, String> {
+    let response = http
+        .get(url)
         .header(reqwest::header::CACHE_CONTROL, "no-cache")
         .timeout(METADATA_TIMEOUT)
         .send()
         .await
         .map_err(|error| error.to_string())?;
 
-    // Before the first release, latest/download has nothing to redirect to.
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(None);
     }
@@ -227,7 +255,44 @@ pub(crate) async fn fetch_release() -> Result<Option<Release>, String> {
         .bytes()
         .await
         .map_err(|error| error.to_string())?;
-    parse_release(&body, &platform)
+    parse_release(&body, platform)
+}
+
+async fn fetch_release_from_urls(
+    http: &reqwest::Client,
+    urls: &[String],
+    platform: &str,
+) -> Result<Option<Release>, String> {
+    let mut last_error = None;
+    let mut saw_empty = false;
+    for url in urls {
+        match fetch_release_from(http, url, platform).await {
+            Ok(Some(release)) => return Ok(Some(release)),
+            Ok(None) => {
+                saw_empty = true;
+                tracing::info!(%url, %platform, "update manifest had no entry for this platform");
+            }
+            Err(error) => {
+                tracing::warn!(%url, %platform, "update manifest fetch failed, trying fallback: {error}");
+                last_error = Some(error);
+            }
+        }
+    }
+    if saw_empty {
+        Ok(None)
+    } else {
+        Err(last_error.unwrap_or_else(|| "No update manifest sources configured".to_string()))
+    }
+}
+
+pub(crate) async fn fetch_release() -> Result<Option<Release>, String> {
+    if !updates_configured() {
+        return Err("This build has no update signing key".to_string());
+    }
+    let platform = update_platform()?;
+    let urls = manifest_urls(&platform);
+    let http = client()?;
+    fetch_release_from_urls(&http, &urls, &platform).await
 }
 
 fn decode_base64_text(value: &str, what: &str) -> Result<String, String> {
@@ -410,7 +475,15 @@ async fn download_into(
         }
     }
 
-    fetch_verified(&release.url, &destination, &key, &signature, progress).await?;
+    fetch_verified_with_fallback(
+        &release.url,
+        release.fallback_url.as_deref(),
+        &destination,
+        &key,
+        &signature,
+        progress,
+    )
+    .await?;
     Ok(destination)
 }
 
@@ -430,7 +503,15 @@ async fn download_delta(
     let patch = version_dir.join(format!("Capwise-from-{}.delta", delta.from));
     if !(patch.is_file() && verify_file(&patch, key, &signature).is_ok()) {
         let _ = std::fs::remove_file(&patch);
-        fetch_verified(&delta.url, &patch, key, &signature, progress).await?;
+        fetch_verified_with_fallback(
+            &delta.url,
+            delta.fallback_url.as_deref(),
+            &patch,
+            key,
+            &signature,
+            progress,
+        )
+        .await?;
     }
 
     let app = version_dir.join(DELTA_APP_NAME);
@@ -536,6 +617,26 @@ enum FetchError {
 /// dropped connections and app restarts: each attempt asks only for the bytes
 /// still missing, so a flaky connection to GitHub never starts a 250 MB
 /// download over.
+async fn fetch_verified_with_fallback(
+    primary: &str,
+    fallback: Option<&str>,
+    destination: &Path,
+    key: &PublicKey,
+    signature: &Signature,
+    progress: &mut (impl FnMut(u64, Option<u64>) + Send),
+) -> Result<(), String> {
+    match fetch_verified(primary, destination, key, signature, progress).await {
+        Ok(()) => Ok(()),
+        Err(primary_error) => {
+            let Some(fallback) = fallback else {
+                return Err(primary_error);
+            };
+            tracing::warn!(%primary, %fallback, "primary update download failed, trying fallback: {primary_error}");
+            fetch_verified(fallback, destination, key, signature, progress).await
+        }
+    }
+}
+
 async fn fetch_verified(
     url: &str,
     destination: &Path,
@@ -1153,6 +1254,7 @@ mod tests {
         Release {
             version: Version::new(9, 9, 9),
             url,
+            fallback_url: None,
             signature: encode(TEST_SIGNATURE),
             notes: None,
             deltas: Vec::new(),
@@ -1172,10 +1274,53 @@ mod tests {
     }
 
     #[test]
-    fn the_update_manifest_is_the_latest_github_release() {
+    fn manifest_sources_prefer_r2_per_platform_with_github_fallback() {
         assert_eq!(
-            UPDATE_MANIFEST_URL,
-            "https://github.com/joeseesun/capwise/releases/latest/download/latest.json"
+            manifest_urls("windows-x86_64"),
+            vec![
+                "https://capwise-updates.qiaomu.ai/channels/stable/windows-x86_64.json",
+                "https://github.com/joeseesun/capwise/releases/latest/download/latest.json",
+            ]
+        );
+    }
+
+    #[test]
+    fn fallback_manifest_source_is_used_when_primary_fails() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let body = br#"{"version":"0.4.0","platforms":{"windows-x86_64":{"url":"https://capwise-updates.qiaomu.ai/releases/v0.4.0/Capwise-Windows-x64-Setup.exe","fallback_url":"https://github.com/joeseesun/capwise/releases/download/v0.4.0/Capwise-Windows-x64-Setup.exe","signature":"c2ln"}}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        let mut full = response;
+        full.extend_from_slice(body);
+        let (fallback_url, server) = serve_script(vec![(None, full)]);
+        let (bad_url, bad_server) = serve_script(vec![(
+            None,
+            b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+        )]);
+        let http = client().unwrap();
+        let release = runtime
+            .block_on(fetch_release_from_urls(
+                &http,
+                &[bad_url, fallback_url],
+                "windows-x86_64",
+            ))
+            .unwrap()
+            .unwrap();
+        assert_eq!(bad_server.join().unwrap(), 1);
+        assert_eq!(server.join().unwrap(), 1);
+        assert_eq!(release.version, Version::new(0, 4, 0));
+        assert_eq!(
+            release.fallback_url.as_deref(),
+            Some(
+                "https://github.com/joeseesun/capwise/releases/download/v0.4.0/Capwise-Windows-x64-Setup.exe"
+            )
         );
     }
 
@@ -1522,6 +1667,7 @@ mod tests {
         update.deltas = vec![Delta {
             from: Version::new(9, 9, 8),
             url,
+            fallback_url: None,
             signature: encode(TEST_SIGNATURE),
         }];
         let downloaded = runtime
@@ -1568,6 +1714,7 @@ mod tests {
         update.deltas = vec![Delta {
             from: Version::new(9, 9, 8),
             url,
+            fallback_url: None,
             signature: encode(TEST_SIGNATURE),
         }];
         let downloaded = runtime
@@ -1634,11 +1781,13 @@ mod tests {
         let update = Release {
             version: to.clone(),
             url: "http://127.0.0.1:9/never-fetched".to_string(),
+            fallback_url: None,
             signature: signature.clone(),
             notes: None,
             deltas: vec![Delta {
                 from: from.clone(),
                 url,
+                fallback_url: None,
                 signature,
             }],
         };

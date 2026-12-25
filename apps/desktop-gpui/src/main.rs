@@ -184,6 +184,7 @@ mod tray;
 mod ui;
 #[cfg(target_os = "macos")]
 mod update_delta;
+mod update_window;
 mod updates;
 #[cfg(feature = "cap-cloud")]
 mod upload;

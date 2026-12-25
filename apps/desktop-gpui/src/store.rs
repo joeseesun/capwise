@@ -1084,6 +1084,7 @@ pub struct GeneralSettings {
     pub excluded_windows: Vec<WindowExclusion>,
     pub update_channel: UpdateChannel,
     pub update_download_policy: UpdateDownloadPolicy,
+    pub skipped_update_version: Option<String>,
     pub server_url: String,
     pub enable_telemetry: bool,
     pub editor_preview_quality: EditorPreviewQuality,
@@ -1113,6 +1114,7 @@ pub const EDITOR_PREVIEW_SPEED_KEY: &str = "editorPreviewSpeed";
 
 pub const RECORDING_MARKER_SOUND_KEY: &str = "recordingMarkerSound";
 pub const SHOW_ADVANCED_SETTINGS_KEY: &str = "showAdvancedSettings";
+pub const SKIPPED_UPDATE_VERSION_KEY: &str = "skippedUpdateVersion";
 
 /// Read on every marker press, so it goes through the cached store rather
 /// than a full [`GeneralSettings::load`].
@@ -1159,6 +1161,18 @@ pub fn set_export_path(path: Option<&str>) -> bool {
         GENERAL_SETTINGS,
         "exportPath",
         path.map_or(Value::Null, Value::from),
+    )
+}
+
+pub fn skipped_update_version() -> Option<String> {
+    GeneralSettings::load().skipped_update_version
+}
+
+pub fn set_skipped_update_version(version: Option<&str>) -> bool {
+    set_store_setting(
+        GENERAL_SETTINGS,
+        SKIPPED_UPDATE_VERSION_KEY,
+        version.map_or(Value::Null, Value::from),
     )
 }
 
@@ -1553,6 +1567,7 @@ impl GeneralSettings {
                 .unwrap_or_else(default_excluded_windows),
             update_channel: enum_at(general, "updateChannel"),
             update_download_policy: enum_at(general, "updateDownloadPolicy"),
+            skipped_update_version: opt_string_at(general, SKIPPED_UPDATE_VERSION_KEY),
             server_url: string_at(general, "serverUrl", DEFAULT_SERVER_URL),
             enable_telemetry: bool_at(general, "enableTelemetry", true),
             editor_preview_quality: enum_at(general, "editorPreviewQuality"),
