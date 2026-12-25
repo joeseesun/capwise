@@ -25,9 +25,6 @@ pub(crate) enum UpdateStatus {
     #[default]
     Idle,
     Checking,
-    /// Only the debug update simulation waits here. A real check asks in a
-    /// dialog first, so a real update goes straight to `Downloading`.
-    #[cfg_attr(not(debug_assertions), allow(dead_code))]
     Available {
         version: Version,
     },
@@ -71,6 +68,16 @@ struct StagedUpdate {
     package: PathBuf,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct UpdateSnapshot {
+    pub(crate) status: UpdateStatus,
+    pub(crate) release: Option<Release>,
+    pub(crate) downloaded_bytes: u64,
+    pub(crate) total_bytes: Option<u64>,
+    pub(crate) install_on_quit: bool,
+    pub(crate) last_error: Option<String>,
+}
+
 struct UpdateScheduler {
     wake: flume::Sender<()>,
     pending: PendingUpdateRequests,
@@ -80,6 +87,11 @@ struct UpdateScheduler {
     staged: Option<StagedUpdate>,
     download: Option<gpui::Task<()>>,
     download_epoch: u64,
+    active_release: Option<Release>,
+    downloaded_bytes: u64,
+    total_bytes: Option<u64>,
+    install_on_quit: bool,
+    last_error: Option<String>,
 }
 
 impl Global for UpdateScheduler {}
@@ -128,6 +140,22 @@ pub(crate) fn status(cx: &App) -> UpdateStatus {
     }
 }
 
+pub(crate) fn snapshot(cx: &App) -> UpdateSnapshot {
+    if cx.has_global::<UpdateScheduler>() {
+        let scheduler = cx.global::<UpdateScheduler>();
+        UpdateSnapshot {
+            status: scheduler.status.clone(),
+            release: scheduler.active_release.clone(),
+            downloaded_bytes: scheduler.downloaded_bytes,
+            total_bytes: scheduler.total_bytes,
+            install_on_quit: scheduler.install_on_quit,
+            last_error: scheduler.last_error.clone(),
+        }
+    } else {
+        UpdateSnapshot::default()
+    }
+}
+
 fn set_status(status: UpdateStatus, cx: &mut App) {
     let scheduler = cx.global_mut::<UpdateScheduler>();
     if scheduler.status == status {
@@ -135,7 +163,138 @@ fn set_status(status: UpdateStatus, cx: &mut App) {
     }
     scheduler.status = status;
     crate::app_windows::refresh_settings(cx);
+    crate::app_windows::refresh_update_window(cx);
     crate::menus::refresh_update_menu(cx);
+}
+
+pub(crate) fn accept_available_update(cx: &mut App) {
+    if !cx.has_global::<UpdateScheduler>() {
+        return;
+    }
+    let (status, release) = {
+        let scheduler = cx.global_mut::<UpdateScheduler>();
+        scheduler.last_error = None;
+        (scheduler.status.clone(), scheduler.active_release.clone())
+    };
+    if let UpdateStatus::Available { version } = status {
+        if crate::store::skipped_update_version().as_deref() == Some(version.to_string().as_str()) {
+            crate::store::set_skipped_update_version(None);
+        }
+        if let Some(release) = release {
+            start_download(release, cx);
+        } else {
+            simulate_download(version, cx);
+        }
+    }
+}
+
+pub(crate) fn skip_available_version(cx: &mut App) {
+    if !cx.has_global::<UpdateScheduler>() {
+        return;
+    }
+    let version = match status(cx) {
+        UpdateStatus::Available { version } => Some(version),
+        _ => cx
+            .global::<UpdateScheduler>()
+            .active_release
+            .as_ref()
+            .map(|release| release.version.clone()),
+    };
+    if let Some(version) = version {
+        crate::store::set_skipped_update_version(Some(&version.to_string()));
+    }
+    let scheduler = cx.global_mut::<UpdateScheduler>();
+    scheduler.active_release = None;
+    scheduler.last_error = None;
+    scheduler.downloaded_bytes = 0;
+    scheduler.total_bytes = None;
+    scheduler.install_on_quit = false;
+    set_status(UpdateStatus::Idle, cx);
+    crate::app_windows::close_update_window(cx);
+}
+
+pub(crate) fn toggle_install_on_quit(cx: &mut App) {
+    if !cx.has_global::<UpdateScheduler>() {
+        return;
+    }
+    let scheduler = cx.global_mut::<UpdateScheduler>();
+    scheduler.install_on_quit = !scheduler.install_on_quit;
+    crate::app_windows::refresh_update_window(cx);
+}
+
+pub(crate) fn install_on_quit_if_ready(cx: &mut App) -> bool {
+    if !cx.has_global::<UpdateScheduler>() {
+        return false;
+    }
+    let (armed, version, staged) = {
+        let scheduler = cx.global::<UpdateScheduler>();
+        let version = match &scheduler.status {
+            UpdateStatus::Ready { version } => Some(version.clone()),
+            _ => None,
+        };
+        let staged = scheduler
+            .staged
+            .as_ref()
+            .map(|staged| (staged.package.clone(), staged.kind));
+        (scheduler.install_on_quit, version, staged)
+    };
+    if !armed || work_in_flight(cx) {
+        return false;
+    }
+    let (Some(version), Some((package, kind))) = (version, staged) else {
+        return false;
+    };
+    cx.global_mut::<UpdateScheduler>().install_on_quit = false;
+    launch_update_for_exit(&package, kind, &version)
+}
+
+#[cfg(target_os = "macos")]
+fn launch_update_for_exit(
+    package: &std::path::Path,
+    kind: ArtifactKind,
+    version: &Version,
+) -> bool {
+    match installer::check_artifact_kind(package, kind)
+        .and_then(|()| crate::macos_update::launch(package, version))
+    {
+        Ok(_) => {
+            tracing::info!(%version, "launched macOS update installer on quit");
+            true
+        }
+        Err(error) => {
+            tracing::error!(%version, %error, "could not launch macOS update installer on quit");
+            false
+        }
+    }
+}
+
+#[cfg(windows)]
+fn launch_update_for_exit(
+    package: &std::path::Path,
+    kind: ArtifactKind,
+    version: &Version,
+) -> bool {
+    match installer::check_artifact_kind(package, kind)
+        .and_then(|()| installer::launch_installer(package, &["/P", "/R", "/UPDATE"]))
+    {
+        Ok(()) => {
+            tracing::info!(%version, "launched Windows update installer on quit");
+            true
+        }
+        Err(error) => {
+            tracing::error!(%version, %error, "could not launch Windows update installer on quit");
+            false
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn launch_update_for_exit(
+    _package: &std::path::Path,
+    _kind: ArtifactKind,
+    _version: &Version,
+) -> bool {
+    false
 }
 
 pub(crate) fn check_manually(cx: &mut App) {
@@ -144,28 +303,16 @@ pub(crate) fn check_manually(cx: &mut App) {
     }
 
     match status(cx) {
-        UpdateStatus::Ready { .. } => {
-            prompt_restart(cx);
+        UpdateStatus::Available { .. }
+        | UpdateStatus::Downloading { .. }
+        | UpdateStatus::Installing { .. }
+        | UpdateStatus::Ready { .. } => {
+            crate::app_windows::open_update_window(cx);
             return;
         }
         #[cfg(any(not(target_os = "macos"), test))]
         UpdateStatus::Installed { .. } => {
-            prompt_restart(cx);
-            return;
-        }
-        UpdateStatus::Available { version } => {
-            simulate_download(version, cx);
-            return;
-        }
-        UpdateStatus::Downloading { version, .. } | UpdateStatus::Installing { version } => {
-            cx.spawn(async move |_| {
-                crate::platform::activate_app();
-                crate::platform::alert_dialog(
-                    tr::dialog::update::title(),
-                    &tr::dialog::update::already_getting(version),
-                );
-            })
-            .detach();
+            crate::app_windows::open_update_window(cx);
             return;
         }
         UpdateStatus::Idle | UpdateStatus::Checking => {}
@@ -289,6 +436,11 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
         staged: None,
         download: None,
         download_epoch: 0,
+        active_release: None,
+        downloaded_bytes: 0,
+        total_bytes: None,
+        install_on_quit: false,
+        last_error: None,
     });
 
     #[cfg(debug_assertions)]
@@ -424,7 +576,11 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                 }
             };
 
-            if !manual && ignored_version.as_ref() == Some(&release.version) {
+            if !manual
+                && (ignored_version.as_ref() == Some(&release.version)
+                    || crate::store::skipped_update_version().as_deref()
+                        == Some(release.version.to_string().as_str()))
+            {
                 cx.update(|cx| set_status(UpdateStatus::Idle, cx));
                 continue;
             }
@@ -465,27 +621,36 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                 continue;
             }
             if policy == UpdateDownloadPolicy::Auto {
-                cx.update(|cx| finish_manual_check(cx, manual));
-                cx.update(|cx| start_download(release, cx));
+                cx.update(|cx| {
+                    let scheduler = cx.global_mut::<UpdateScheduler>();
+                    scheduler.active_release = Some(release.clone());
+                    scheduler.last_error = None;
+                    finish_manual_check(cx, manual);
+                    start_download(release, cx);
+                    if manual {
+                        crate::app_windows::open_update_window(cx);
+                    }
+                });
                 continue;
             }
 
-            cx.update(|cx| set_status(UpdateStatus::Idle, cx));
-
-            crate::platform::activate_app();
-            let accepted = crate::platform::confirm_dialog(
-                tr::dialog::update::title(),
-                &tr::dialog::update::available(&release.version),
-                tr::dialog::update::download(),
-                tr::dialog::update::not_now(),
-                false,
-            );
-            cx.update(|cx| finish_manual_check(cx, manual));
-            if accepted {
-                cx.update(|cx| start_download(release, cx));
-            } else {
-                ignored_version = Some(release.version);
-            }
+            cx.update(|cx| {
+                let scheduler = cx.global_mut::<UpdateScheduler>();
+                scheduler.active_release = Some(release.clone());
+                scheduler.last_error = None;
+                scheduler.downloaded_bytes = 0;
+                scheduler.total_bytes = None;
+                set_status(
+                    UpdateStatus::Available {
+                        version: release.version.clone(),
+                    },
+                    cx,
+                );
+                finish_manual_check(cx, manual);
+                crate::platform::activate_app();
+                crate::app_windows::open_update_window(cx);
+            });
+            ignored_version = Some(release.version);
         }
     })
     .detach();
@@ -511,6 +676,13 @@ fn start_download(release: Release, cx: &mut App) {
     };
 
     let version = release.version.clone();
+    {
+        let scheduler = cx.global_mut::<UpdateScheduler>();
+        scheduler.active_release = Some(release.clone());
+        scheduler.downloaded_bytes = 0;
+        scheduler.total_bytes = None;
+        scheduler.last_error = None;
+    }
     set_status(
         UpdateStatus::Downloading {
             version: version.clone(),
@@ -520,17 +692,20 @@ fn start_download(release: Release, cx: &mut App) {
     );
     let download_epoch = cx.global::<UpdateScheduler>().download_epoch;
 
-    let (progress_sender, progress) = flume::bounded::<Option<f32>>(1);
+    let (progress_sender, progress) = flume::bounded::<(u64, Option<u64>)>(1);
     let download = gpui_tokio::Tokio::spawn(cx, async move {
-        let mut reported = None::<u16>;
+        let mut reported = None::<(u16, u64)>;
         installer::download(kind, &release, move |done, total| {
             let fraction = total
                 .filter(|total| *total > 0)
                 .map(|total| (done as f64 / total as f64).clamp(0., 1.) as f32);
-            let step = fraction.map(|fraction| (fraction * 100.) as u16);
-            if step != reported {
-                reported = step;
-                let _ = progress_sender.try_send(fraction);
+            let step = (
+                fraction.map_or(0, |fraction| (fraction * 100.) as u16),
+                done / (256 * 1024),
+            );
+            if Some(step) != reported {
+                reported = Some(step);
+                let _ = progress_sender.try_send((done, total));
             }
         })
         .await
@@ -540,10 +715,18 @@ fn start_download(release: Release, cx: &mut App) {
         let progress_version = version.clone();
         let progress_epoch = download_epoch;
         let progress_updates = cx.spawn(async move |cx| {
-            while let Ok(fraction) = progress.recv_async().await {
+            while let Ok((done, total)) = progress.recv_async().await {
                 cx.update(|cx| {
                     if cx.global::<UpdateScheduler>().download_epoch != progress_epoch {
                         return;
+                    }
+                    let fraction = total
+                        .filter(|total| *total > 0)
+                        .map(|total| (done as f64 / total as f64).clamp(0., 1.) as f32);
+                    {
+                        let scheduler = cx.global_mut::<UpdateScheduler>();
+                        scheduler.downloaded_bytes = done;
+                        scheduler.total_bytes = total;
                     }
                     set_status(
                         UpdateStatus::Downloading {
@@ -551,7 +734,8 @@ fn start_download(release: Release, cx: &mut App) {
                             fraction,
                         },
                         cx,
-                    )
+                    );
+                    crate::app_windows::refresh_update_window(cx);
                 });
             }
         });
@@ -570,14 +754,20 @@ fn start_download(release: Release, cx: &mut App) {
             match result {
                 Ok(package) => {
                     tracing::info!(%version, path = %package.display(), "update downloaded and verified");
-                    cx.global_mut::<UpdateScheduler>().staged =
-                        Some(StagedUpdate { kind, package });
+                    let scheduler = cx.global_mut::<UpdateScheduler>();
+                    scheduler.staged = Some(StagedUpdate { kind, package });
+                    scheduler.last_error = None;
                     set_status(UpdateStatus::Ready { version }, cx);
                     prompt_restart(cx);
                 }
                 Err(error) => {
                     tracing::warn!(%version, "update download failed: {error}");
-                    update_failed(&tr::dialog::update::download_failed(&version, error), cx);
+                    let message = tr::dialog::update::download_failed(&version, error);
+                    let scheduler = cx.global_mut::<UpdateScheduler>();
+                    scheduler.last_error = Some(message);
+                    set_status(UpdateStatus::Available { version }, cx);
+                    crate::platform::activate_app();
+                    crate::app_windows::open_update_window(cx);
                 }
             }
         });
@@ -596,6 +786,9 @@ fn update_failed(message: &str, cx: &mut App) {
 }
 
 fn prompt_restart(cx: &mut App) {
+    if cx.has_global::<UpdateScheduler>() && cx.global::<UpdateScheduler>().install_on_quit {
+        return;
+    }
     let version = match status(cx) {
         UpdateStatus::Ready { version } => version,
         #[cfg(any(not(target_os = "macos"), test))]
@@ -612,19 +805,8 @@ fn prompt_restart(cx: &mut App) {
         return;
     }
 
-    cx.spawn(async move |cx| {
-        crate::platform::activate_app();
-        if crate::platform::confirm_dialog(
-            tr::dialog::update::title(),
-            &tr::dialog::update::ready(&version),
-            tr::dialog::update::restart_now(),
-            tr::dialog::update::later(),
-            false,
-        ) {
-            cx.update(install_and_relaunch);
-        }
-    })
-    .detach();
+    crate::platform::activate_app();
+    crate::app_windows::open_update_window(cx);
 }
 
 pub(crate) fn install_and_relaunch(cx: &mut App) {

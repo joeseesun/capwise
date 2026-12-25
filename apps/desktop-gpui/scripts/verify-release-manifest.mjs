@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 
 const DEFAULT_MANIFEST_URL =
 	"https://github.com/joeseesun/capwise/releases/latest/download/latest.json";
+const R2_BASE_URL = "https://capwise-updates.qiaomu.ai/channels/stable";
 const REQUIRED_PLATFORMS = [
 	"darwin-aarch64",
 	"darwin-x86_64",
@@ -17,6 +18,7 @@ function parseArgs(argv) {
 	let target = DEFAULT_MANIFEST_URL;
 	let expectedVersion = null;
 	let skipNetwork = false;
+	let r2 = false;
 	for (let i = 0; i < argv.length; i += 1) {
 		const arg = argv[i];
 		if (arg === "--expected-version") {
@@ -27,13 +29,18 @@ function parseArgs(argv) {
 			}
 		} else if (arg === "--skip-network") {
 			skipNetwork = true;
+		} else if (arg === "--r2") {
+			r2 = true;
 		} else if (arg.startsWith("--")) {
 			throw new Error(`Unknown option: ${arg}`);
 		} else {
 			target = arg;
 		}
 	}
-	return { target, expectedVersion, skipNetwork };
+	if (r2 && target === DEFAULT_MANIFEST_URL) {
+		target = `${R2_BASE_URL}/latest.json`;
+	}
+	return { target, expectedVersion, skipNetwork, r2 };
 }
 
 function decodeMinisignKeyId(text, label) {
@@ -100,38 +107,34 @@ function formatBytes(bytes) {
 	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-async function main() {
-	const { target, expectedVersion, skipNetwork } = parseArgs(
-		process.argv.slice(2),
-	);
-	const expectedKeyId = decodeMinisignKeyId(
-		await readFile(PUBLIC_KEY_PATH, "utf8"),
-		PUBLIC_KEY_PATH,
-	);
-	const manifest = await loadManifest(target);
+async function verifyManifest(
+	manifest,
+	{ expectedKeyId, expectedVersion, skipNetwork, requiredPlatforms, label },
+) {
 	const errors = [];
-
 	const version =
 		typeof manifest.version === "string" ? manifest.version.trim() : "";
 	if (!/^\d+\.\d+\.\d+$/.test(version)) {
 		errors.push(
-			`Invalid manifest version: ${JSON.stringify(manifest.version)}`,
+			`${label}: Invalid manifest version: ${JSON.stringify(manifest.version)}`,
 		);
 	}
 	if (expectedVersion && version !== expectedVersion.replace(/^v/, "")) {
-		errors.push(`Expected version ${expectedVersion}, got ${version}`);
+		errors.push(
+			`${label}: Expected version ${expectedVersion}, got ${version}`,
+		);
 	}
 
 	const platforms = manifest.platforms ?? {};
-	const missingPlatforms = REQUIRED_PLATFORMS.filter(
+	const missingPlatforms = requiredPlatforms.filter(
 		(platform) => !platforms[platform],
 	);
 	if (missingPlatforms.length > 0) {
-		errors.push(`Missing platforms: ${missingPlatforms.join(", ")}`);
+		errors.push(`${label}: Missing platforms: ${missingPlatforms.join(", ")}`);
 	}
 
 	const rows = [];
-	for (const platform of REQUIRED_PLATFORMS) {
+	for (const platform of requiredPlatforms) {
 		const entry = platforms[platform];
 		if (!entry) {
 			continue;
@@ -141,10 +144,16 @@ async function main() {
 			verifySignatureKeyId(
 				entry.signature,
 				expectedKeyId,
-				`${platform} signature`,
+				`${label} ${platform} signature`,
 			);
 			if (!skipNetwork) {
-				assetSize = await checkRemoteAsset(entry.url, platform);
+				assetSize = await checkRemoteAsset(entry.url, `${label} ${platform}`);
+				if (entry.fallback_url) {
+					await checkRemoteAsset(
+						entry.fallback_url,
+						`${label} ${platform} fallback`,
+					);
+				}
 			}
 		} catch (error) {
 			errors.push(error.message);
@@ -156,10 +165,19 @@ async function main() {
 				verifySignatureKeyId(
 					delta.signature,
 					expectedKeyId,
-					`${platform} delta ${from}`,
+					`${label} ${platform} delta ${from}`,
 				);
 				if (!skipNetwork) {
-					await checkRemoteAsset(delta.url, `${platform} delta ${from}`);
+					await checkRemoteAsset(
+						delta.url,
+						`${label} ${platform} delta ${from}`,
+					);
+					if (delta.fallback_url) {
+						await checkRemoteAsset(
+							delta.fallback_url,
+							`${label} ${platform} delta ${from} fallback`,
+						);
+					}
 				}
 			} catch (error) {
 				errors.push(error.message);
@@ -171,7 +189,48 @@ async function main() {
 			deltas: deltas.length,
 			size: formatBytes(assetSize),
 			url: entry.url,
+			hasFallback: Boolean(entry.fallback_url),
 		});
+	}
+
+	return { version, rows, errors };
+}
+
+async function main() {
+	const { target, expectedVersion, skipNetwork, r2 } = parseArgs(
+		process.argv.slice(2),
+	);
+	const expectedKeyId = decodeMinisignKeyId(
+		await readFile(PUBLIC_KEY_PATH, "utf8"),
+		PUBLIC_KEY_PATH,
+	);
+	const manifest = await loadManifest(target);
+	const combined = await verifyManifest(manifest, {
+		expectedKeyId,
+		expectedVersion,
+		skipNetwork,
+		requiredPlatforms: REQUIRED_PLATFORMS,
+		label: r2 ? "r2/latest.json" : "latest.json",
+	});
+	const errors = [...combined.errors];
+
+	if (r2 && !skipNetwork) {
+		for (const platform of REQUIRED_PLATFORMS) {
+			const url = `${R2_BASE_URL}/${platform}.json`;
+			try {
+				const perPlatform = await loadManifest(url);
+				const result = await verifyManifest(perPlatform, {
+					expectedKeyId,
+					expectedVersion: combined.version,
+					skipNetwork,
+					requiredPlatforms: [platform],
+					label: `r2/${platform}.json`,
+				});
+				errors.push(...result.errors);
+			} catch (error) {
+				errors.push(`r2/${platform}.json: ${error.message}`);
+			}
+		}
 	}
 
 	if (errors.length > 0) {
@@ -183,11 +242,11 @@ async function main() {
 	}
 
 	console.log(
-		`OK: Capwise ${version} (${rows.length}/${REQUIRED_PLATFORMS.length} platforms, key ${expectedKeyId})`,
+		`OK: Capwise ${combined.version} (${combined.rows.length}/${REQUIRED_PLATFORMS.length} platforms, key ${expectedKeyId}${r2 ? ", R2 + per-platform + fallback verified" : ""})`,
 	);
-	for (const row of rows) {
+	for (const row of combined.rows) {
 		console.log(
-			`- ${row.platform.padEnd(18)} ${row.size.padStart(10)}  deltas=${row.deltas}  ${row.url}`,
+			`- ${row.platform.padEnd(18)} ${row.size.padStart(10)}  deltas=${row.deltas}${row.hasFallback ? "  fallback=ok" : ""}  ${row.url}`,
 		);
 	}
 }

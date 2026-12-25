@@ -45,6 +45,7 @@ const CAPWISE_KEYS: &[&str] = &[
     "settings.teleprompter.",
     "settings.workflow.",
     "transcription.qwen",
+    "update_window.",
 ];
 
 pub(super) fn is_capwise_key(key: &str) -> bool {

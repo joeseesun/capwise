@@ -193,6 +193,20 @@ node apps/desktop-gpui/scripts/verify-release-manifest.mjs --expected-version <�
 
 校验脚本会确认线上 `latest.json` 同时包含 `darwin-aarch64`、`darwin-x86_64`、`windows-x86_64`、`linux-x86_64-deb` 四个平台、所有签名 Key ID 与 `packaging/updater.pub` 一致，且所有整包与增量包 URL 均返回 `HTTP 200` 和有效 `content-length`。
 
+### Cloudflare R2 镜像加速与分平台清单
+
+客户端默认优先读取按平台拆分的 Cloudflare R2 更新清单（`https://capwise-updates.qiaomu.ai/channels/stable/<platform>.json`），单个平台缺失或异常时**不会影响其他平台**；若 R2 检查或下载失败，会自动回退到 GitHub Releases（`latest.json` 与 `fallback_url`）。
+
+每次完成 GitHub Release 发布后，同步整包、增量包和清单到 R2（需使用已登录 OAuth 的 `wrangler`，脚本会自动剥离缺少 R2 权限的 `CLOUDFLARE_API_TOKEN`）：
+
+```bash
+node apps/desktop-gpui/scripts/sync-r2-updates.mjs \
+  apps/desktop-gpui/dist/<版本>/latest.json \
+  <windows-linux-signed-dir> \
+  --dir apps/desktop-gpui/dist/<版本>
+node apps/desktop-gpui/scripts/verify-release-manifest.mjs --r2 --expected-version <版本>
+```
+
 ### GitHub Actions
 
 `.github/workflows/capwise-release.yml` 可以手动触发，在 `macos-15` 上跑同一个脚本并创建**草稿** Release。需要的仓库 secrets：

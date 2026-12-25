@@ -41,6 +41,7 @@ use crate::{
     settings_window::{self, Page, SettingsWindow},
     target_overlay::{AreaRect, HoveredWindow, OverlayWindow, TargetSelect},
     teleprompter_window::{self, TeleprompterWindow},
+    update_window::{self, UpdateWindow},
 };
 
 /// Matches the Tauri `InProgressRecording` window and
@@ -263,6 +264,7 @@ pub struct AppWindows {
     pub settings: Option<WindowHandle<SettingsWindow>>,
     pub onboarding: Option<WindowHandle<OnboardingWindow>>,
     pub mode_select: Option<WindowHandle<ModeSelectWindow>>,
+    pub update_window: Option<WindowHandle<UpdateWindow>>,
     pub teleprompter: Option<WindowHandle<TeleprompterWindow>>,
     /// One target-select overlay per display, keyed by display so a mode
     /// switch can keep the ones it still wants.
@@ -565,6 +567,7 @@ pub fn init(main: WindowHandle<MainWindow>, session: Entity<RecordingSession>, c
         settings: None,
         onboarding: None,
         mode_select: None,
+        update_window: None,
         teleprompter: None,
         overlays: Vec::new(),
         editors: Vec::new(),
@@ -788,6 +791,7 @@ pub fn broadcast_theme(cx: &mut App) {
     let settings = windows.settings;
     let onboarding = windows.onboarding;
     let mode_select = windows.mode_select;
+    let update_window = windows.update_window;
     let teleprompter = windows.teleprompter;
     let controls = windows.controls;
     let camera = windows.camera;
@@ -820,6 +824,12 @@ pub fn broadcast_theme(cx: &mut App) {
         });
     }
     if let Some(handle) = mode_select {
+        let _ = handle.update(cx, |_, window, cx| {
+            refresh(window, cx);
+            cx.notify();
+        });
+    }
+    if let Some(handle) = update_window {
         let _ = handle.update(cx, |_, window, cx| {
             refresh(window, cx);
             cx.notify();
@@ -1703,6 +1713,97 @@ pub fn open_mode_select(cx: &mut App) -> bool {
 pub fn mode_select_closed(cx: &mut App) {
     cx.global_mut::<AppWindows>().mode_select.take();
     restore_after_settings(cx);
+}
+
+pub(crate) fn open_update_window(cx: &mut App) {
+    if !cx.has_global::<AppWindows>() {
+        return;
+    }
+    if let Some(handle) = cx.global::<AppWindows>().update_window {
+        let native = handle
+            .update(cx, |view, window, cx| {
+                view.focus_root(window, cx);
+                cx.notify();
+                platform::native_window(window)
+            })
+            .ok()
+            .flatten();
+        cx.spawn(async move |_| {
+            if let Some(native) = &native {
+                platform::show_native(native);
+            }
+        })
+        .detach();
+        return;
+    }
+
+    let (bounds, display_id) = opening_window_placement(
+        size(
+            px(update_window::UPDATE_WINDOW_WIDTH),
+            px(update_window::UPDATE_WINDOW_HEIGHT),
+        ),
+        cx,
+    );
+    let handle = cx.open_window(
+        WindowOptions {
+            #[cfg(target_os = "linux")]
+            app_id: Some(crate::app_windows::app_id().into()),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
+            titlebar: Some(gpui::TitlebarOptions {
+                title: Some(tr::update_window::window_title().into()),
+                appears_transparent: false,
+                traffic_light_position: None,
+            }),
+            kind: WindowKind::Normal,
+            focus: true,
+            show: true,
+            is_resizable: false,
+            is_minimizable: true,
+            window_min_size: Some(bounds.size),
+            ..Default::default()
+        },
+        move |window, cx| cx.new(|cx| UpdateWindow::new(window, cx)),
+    );
+
+    let handle = match handle {
+        Ok(handle) => handle,
+        Err(error) => {
+            tracing::error!("update window failed to open: {error:#}");
+            return;
+        }
+    };
+    cx.global_mut::<AppWindows>().update_window = Some(handle);
+    handle
+        .update(cx, |view, window, cx| {
+            platform::kick_display_link(window);
+            view.focus_root(window, cx);
+        })
+        .ok();
+}
+
+pub(crate) fn refresh_update_window(cx: &mut App) {
+    if !cx.has_global::<AppWindows>() {
+        return;
+    }
+    if let Some(handle) = cx.global::<AppWindows>().update_window {
+        let _ = handle.update(cx, |_, _, cx| cx.notify());
+    }
+}
+
+pub(crate) fn close_update_window(cx: &mut App) {
+    if !cx.has_global::<AppWindows>() {
+        return;
+    }
+    if let Some(handle) = cx.global_mut::<AppWindows>().update_window.take() {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    }
+}
+
+pub(crate) fn update_window_closed(cx: &mut App) {
+    if cx.has_global::<AppWindows>() {
+        cx.global_mut::<AppWindows>().update_window.take();
+    }
 }
 
 /// Click a mode card in the open mode select window (harness path for
@@ -3154,6 +3255,7 @@ fn own_windows(cx: &mut App) -> Vec<OwnWindowHandle> {
         settings,
         onboarding,
         mode_select,
+        update_window: _,
         teleprompter,
         overlays,
         editors,

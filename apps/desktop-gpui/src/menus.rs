@@ -775,6 +775,7 @@ fn apply_quit_action(action: QuitAction, cx: &mut App) {
                     .detach();
                     return;
                 }
+                let _ = crate::updates::install_on_quit_if_ready(cx);
                 #[cfg(target_os = "macos")]
                 platform::permit_native_quit();
                 cx.quit();
