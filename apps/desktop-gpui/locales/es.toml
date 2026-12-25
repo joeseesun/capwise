@@ -3579,7 +3579,7 @@ description = "Mostrar la grabación en Finder cuando termine una grabación Stu
 name = "Mostrar las grabaciones terminadas"
 
 [settings.about]
-tagline = "Grabaciones de pantalla cuidadas que se quedan en tu Mac."
+tagline = "Grabaciones de pantalla cuidadas que se quedan en tu dispositivo."
 report_issue = "Informar de un problema"
 guide = "Guía de uso"
 source = "Código fuente"
