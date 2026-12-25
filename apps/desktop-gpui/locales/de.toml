@@ -3579,7 +3579,7 @@ description = "Die Aufnahme im Finder anzeigen, wenn eine Studio-Aufnahme endet.
 name = "Fertige Aufnahmen anzeigen"
 
 [settings.about]
-tagline = "Schöne Bildschirmaufnahmen, die auf deinem Mac bleiben."
+tagline = "Schöne Bildschirmaufnahmen, die auf deinem Gerät bleiben."
 report_issue = "Problem melden"
 guide = "Benutzerhandbuch"
 source = "Quellcode"

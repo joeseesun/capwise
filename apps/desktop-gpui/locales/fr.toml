@@ -3579,7 +3579,7 @@ description = "Afficher l'enregistrement dans le Finder à la fin d'un enregistr
 name = "Afficher les enregistrements terminés"
 
 [settings.about]
-tagline = "De belles captures vidéo qui restent sur votre Mac."
+tagline = "De belles captures vidéo qui restent sur votre appareil."
 report_issue = "Signaler un problème"
 guide = "Guide d'utilisation"
 source = "Code source"

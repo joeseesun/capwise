@@ -3310,7 +3310,7 @@ verification_failed = { text = "Recording verification failed: {status}", contex
 binary_missing = { text = "Bundled CLI binary not found at {path}", context = "{path} is a file path." }
 
 [settings.about]
-tagline = "Beautiful screen recordings that stay on your Mac."
+tagline = "Beautiful screen recordings that stay on your device."
 report_issue = "Report an issue"
 guide = "User guide"
 source = "Source code"
