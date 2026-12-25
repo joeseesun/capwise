@@ -125,8 +125,14 @@ else
 fi
 
 if ! ((DRY_RUN)); then
-  xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1 ||
-    die "notarytool profile \"$NOTARY_PROFILE\" is missing or invalid (see docs/release.md)"
+  if ! xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null 2>&1; then
+    if [[ -z "${CAPWISE_NOTARY_PROFILE:-}" ]] && xcrun notarytool history --keychain-profile "notary" >/dev/null 2>&1; then
+      NOTARY_PROFILE="notary"
+      echo "Using fallback notarytool profile: $NOTARY_PROFILE"
+    else
+      die "notarytool profile \"$NOTARY_PROFILE\" is missing or invalid (see docs/release.md)"
+    fi
+  fi
 fi
 
 updater_password() {
@@ -441,10 +447,40 @@ if ((DRY_RUN)); then
   echo
   echo "Dry run: not notarized, update signed with a throwaway key. Do not publish these files."
 else
-  cat <<EOF
+  missing_platforms="$(python3 - "$DIST/latest.json" <<'PY'
+import json, sys
+
+required = ["darwin-aarch64", "darwin-x86_64", "windows-x86_64", "linux-x86_64-deb"]
+with open(sys.argv[1]) as handle:
+    platforms = json.load(handle).get("platforms", {})
+print(", ".join(p for p in required if p not in platforms))
+PY
+)"
+  if [[ -n "$missing_platforms" ]]; then
+    cat <<EOF
+
+WARNING: latest.json is missing platforms: $missing_platforms
+Upload this single-platform release as a DRAFT only. Do NOT publish it as Latest
+until all 4 platforms are assembled and verified, or users on missing platforms
+will see "No Update Available".
+
+  gh release create $TAG --repo $REPO --draft --title "灵录 Capwise $VERSION" --notes-file <notes.md> \\
+    "$DIST"/*.dmg "$ARCHIVE" "$ARCHIVE.minisig" ${DELTA_FILES[*]:-} "$DIST/latest.json" "$DIST/SHA256SUMS.txt"
+
+After signing all 4 platforms:
+  node apps/desktop-gpui/scripts/assemble-update-manifest.mjs \\
+    "$DIST/latest.json" <signed-packages-dir> "$DIST/latest.assembled.json" v${VERSION}-platform-preview.1
+  mv "$DIST/latest.assembled.json" "$DIST/latest.json"
+  gh release upload $TAG --repo $REPO --clobber "$DIST/latest.json"
+  node apps/desktop-gpui/scripts/verify-release-manifest.mjs --expected-version $VERSION
+EOF
+  else
+    cat <<EOF
 
 Nothing has been uploaded. To publish (after committing the version bump and tagging $TAG):
   gh release create $TAG --repo $REPO --title "灵录 Capwise $VERSION" --notes-file <notes.md> \\
     "$DIST"/*.dmg "$ARCHIVE" "$ARCHIVE.minisig" ${DELTA_FILES[*]:-} "$DIST/latest.json" "$DIST/SHA256SUMS.txt"
+  node apps/desktop-gpui/scripts/verify-release-manifest.mjs --expected-version $VERSION
 EOF
+  fi
 fi

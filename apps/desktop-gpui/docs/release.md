@@ -183,7 +183,15 @@ node apps/desktop-gpui/scripts/assemble-update-manifest.mjs \
 
 脚本验证四个包的文件格式和签名，并保留 Apple Silicon 原有更新条目。默认所有包从同一正式版本的 Release 下载。Windows 和 Ubuntu 预览安装器在同版本预发布 Release 时，可将该预发布标签作为第四个参数。Intel Mac 更新需要签名并公证的 `.app.tar.gz`，官网安装使用 `.dmg`。
 
-上传清单前逐一核对发布资产的 SHA-256 与候选包一致，再用上一版在各平台验证更新。四个平台都已接入时，正式发布必须带上这份完整清单。单平台构建生成的草稿应先补齐清单再设为最新版本。
+上传清单前逐一核对发布资产的 SHA-256 与候选包一致，再用上一版在各平台验证更新。四个平台都已接入时，正式发布必须带上这份完整清单。**单平台构建只能以 `--draft` 草稿上传，严禁直接设为 `Latest`**，否则缺失平台的用户点「检查更新」会被误判为“没有可用的更新”。
+
+上传顺序必须严格遵守：**先上传全部安装包与增量包（以及 `v<版本>-platform-preview.1` 预发布资产），最后才上传或覆盖正式 Release 的 `latest.json`**。发布后必须执行线上校验门禁：
+
+```bash
+node apps/desktop-gpui/scripts/verify-release-manifest.mjs --expected-version <版本>
+```
+
+校验脚本会确认线上 `latest.json` 同时包含 `darwin-aarch64`、`darwin-x86_64`、`windows-x86_64`、`linux-x86_64-deb` 四个平台、所有签名 Key ID 与 `packaging/updater.pub` 一致，且所有整包与增量包 URL 均返回 `HTTP 200` 和有效 `content-length`。
 
 ### GitHub Actions
 
