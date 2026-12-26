@@ -26,6 +26,64 @@ pub mod operation_diagnostics;
 pub mod process;
 #[cfg(feature = "speech")]
 pub mod speech;
+
+/// Hard ceiling on a video bitrate in bits per second. 1 Gbit/s is far past
+/// any real H.264 or HEVC stream; it exists so a hostile bits-per-pixel value
+/// cannot overflow the bitrate math.
+pub const MAX_VIDEO_BITRATE: usize = 1_000_000_000;
+
+/// Target video bitrate for an export, in bits per second.
+///
+/// `bpp` is bits per pixel. Frame rates above 30 fps only count at 60% of the
+/// extra frames, so doubling the frame rate does not double the bitrate.
+/// The result is clamped to [`MAX_VIDEO_BITRATE`].
+pub fn video_bitrate(width: u32, height: u32, frame_rate: f32, bpp: f32) -> usize {
+    if !frame_rate.is_finite() || frame_rate <= 0.0 || bpp.is_nan() || bpp <= 0.0 {
+        return 0;
+    }
+    let frame_rate_multiplier = ((frame_rate as f64 - 30.0).max(0.0) * 0.6) + 30.0;
+    let pixels_per_second = (width as f64) * (height as f64) * frame_rate_multiplier;
+    let bitrate = pixels_per_second * bpp as f64;
+    if !bitrate.is_finite() {
+        return MAX_VIDEO_BITRATE;
+    }
+    (bitrate as usize).min(MAX_VIDEO_BITRATE)
+}
+
+#[cfg(test)]
+mod video_bitrate_tests {
+    use super::{MAX_VIDEO_BITRATE, video_bitrate};
+
+    #[test]
+    fn raised_bpp_ceiling_stays_under_the_bitrate_cap_at_4k60() {
+        // 3840x2160 at 60 fps counts frames at 30 + (60-30)*0.6 = 48, so
+        // 3840*2160*48*2.0 = 796_262_400, under the 1 Gbit/s hard cap.
+        let bitrate = video_bitrate(3840, 2160, 60.0, 2.0);
+        assert_eq!(bitrate, 796_262_400);
+        assert!(bitrate < MAX_VIDEO_BITRATE);
+    }
+
+    #[test]
+    fn seven_twenty_p_at_the_old_ceiling_is_only_a_few_megabits() {
+        // 1280*720*30*0.5 = 13_824_000. This is the bitrate behind the blurry
+        // 720p exports that the raised ceiling is meant to fix.
+        assert_eq!(video_bitrate(1280, 720, 30.0, 0.5), 13_824_000);
+        assert_eq!(video_bitrate(1280, 720, 30.0, 2.0), 55_296_000);
+    }
+
+    #[test]
+    fn hostile_bpp_is_clamped_instead_of_overflowing() {
+        assert_eq!(video_bitrate(3840, 2160, 60.0, 100.0), MAX_VIDEO_BITRATE);
+        assert_eq!(
+            video_bitrate(1280, 720, 30.0, f32::INFINITY),
+            MAX_VIDEO_BITRATE
+        );
+        assert_eq!(video_bitrate(1280, 720, 30.0, f32::NAN), 0);
+        assert_eq!(video_bitrate(1280, 720, f32::NAN, 1.0), 0);
+        assert_eq!(video_bitrate(1280, 720, 0.0, 1.0), 0);
+        assert_eq!(video_bitrate(1280, 720, 30.0, -1.0), 0);
+    }
+}
 #[cfg(any(windows, test))]
 pub mod windows_credentials;
 

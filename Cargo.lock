@@ -1371,6 +1371,7 @@ version = "0.1.0"
 dependencies = [
  "cap-frame-converter",
  "cap-media-info",
+ "cap-utils",
  "ffmpeg-next",
  "libc",
  "serde",
@@ -1683,6 +1684,7 @@ dependencies = [
  "cap-export",
  "cap-project",
  "cap-rendering",
+ "cap-utils",
  "ffmpeg-next",
  "serde",
  "serde_json",
