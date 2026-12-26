@@ -144,12 +144,24 @@ impl ExportResolution {
         }
     }
 
-    fn size(self) -> (u32, u32) {
+    fn preset(self) -> cap_project::ExportResolutionPreset {
         match self {
-            Self::P720 => (1280, 720),
-            Self::P1080 => (1920, 1080),
-            Self::P4k => (3840, 2160),
+            Self::P720 => cap_project::ExportResolutionPreset::P720,
+            Self::P1080 => cap_project::ExportResolutionPreset::P1080,
+            Self::P4k => cap_project::ExportResolutionPreset::P4k,
         }
+    }
+
+    /// The box handed to `resolution_base`. The preset names the short edge,
+    /// so a 9:16 project at 1080p is 1080x1920 instead of a landscape box
+    /// that the renderer then shrinks to 608x1080.
+    fn size(self, project: &cap_project::ProjectConfiguration) -> (u32, u32) {
+        cap_project::export_resolution_base(self.preset(), project)
+    }
+
+    fn button_label(self, project: &cap_project::ProjectConfiguration) -> String {
+        let (width, height) = self.size(project);
+        format!("{} \u{00b7} {width}\u{00d7}{height}", self.label())
     }
 
     fn from_slug(slug: &str) -> Self {
@@ -504,8 +516,11 @@ impl ExportUi {
             .unwrap_or_else(|| self.compression.bits_per_pixel())
     }
 
-    fn estimate_settings(&self) -> ExportSettings {
-        let (width, height) = self.resolution.size();
+    fn estimate_settings(
+        &self,
+        project: &cap_project::ProjectConfiguration,
+    ) -> ExportSettings {
+        let (width, height) = self.resolution.size(project);
         let resolution_base = XY::new(width, height);
         if self.cursor_only {
             ExportSettings::Mov(MovExportSettings {
@@ -879,11 +894,11 @@ impl EditorWindow {
         ui.estimate_loading = true;
         ui.preview_stats = None;
         let estimate_cancel = ui.estimate_cancel.clone();
-        let estimate_settings = ui.estimate_settings();
+        let estimate_settings = ui.estimate_settings(&project);
         let estimate_turbo = ui.turbo;
         let estimate_instance = instance.clone();
         let estimate_project = project.clone();
-        let (width, height) = ui.resolution.size();
+        let (width, height) = ui.resolution.size(&project);
         let settings = ExportPreviewSettings {
             fps: ui.fps,
             resolution_base: XY::new(width, height),
@@ -1235,7 +1250,7 @@ impl EditorWindow {
         let format = ui.format;
         let cursor_only = ui.cursor_only;
         let fps = ui.fps;
-        let (width, height) = ui.resolution.size();
+        let (width, height) = ui.resolution.size(&self.project);
         let compression = ui.compression;
         let custom_bpp = ui.custom_bpp;
         let optimize = ui.optimize_filesize;
@@ -1564,7 +1579,7 @@ impl EditorWindow {
         let format = ui.format;
         let cursor_only = ui.cursor_only;
         let fps = ui.fps;
-        let (width, height) = ui.resolution.size();
+        let (width, height) = ui.resolution.size(&self.project);
         let compression = ui.compression;
         let custom_bpp = ui.custom_bpp;
         let optimize = ui.optimize_filesize;
@@ -2585,7 +2600,12 @@ impl EditorWindow {
                 "export-resolution",
                 resolutions
                     .iter()
-                    .map(|res| ui::SegmentOption::new(res.label(), ui.resolution == *res))
+                    .map(|res| {
+                        ui::SegmentOption::new(
+                            res.button_label(&self.project),
+                            ui.resolution == *res,
+                        )
+                    })
                     .collect(),
             )
             .stretch()
