@@ -45,6 +45,7 @@ mod devices;
 mod diagnostics;
 mod doodle;
 mod draw_bench;
+mod editor_ai_voice;
 mod editor_assets;
 mod editor_assistant;
 mod editor_audio;

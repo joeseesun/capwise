@@ -814,6 +814,7 @@ pub enum ColorPickerDrag {
 pub struct SidebarState {
     pub audio_enhancement_default: bool,
     pub audio_enhancement_error: Option<String>,
+    pub(crate) ai_voice: crate::editor_ai_voice::AiVoiceUi,
     pub(crate) style_target: Option<(usize, StyleGroup)>,
     /// Set while `EditorWindow::with_style_controls` has swapped the scoped
     /// project into place. Controls rendered inside that scope read it through
@@ -948,6 +949,7 @@ impl SidebarState {
         Self {
             audio_enhancement_default: crate::store::studio_sound_by_default(),
             audio_enhancement_error: None,
+            ai_voice: Default::default(),
             style_target: None,
             style_scoped: false,
             image_import_error: None,

@@ -2518,6 +2518,7 @@ impl EditorWindow {
                     .child(error.clone())
                     .into_any_element()
             }))
+            .child(self.render_ai_voice_section(cx))
             .child(self.render_added_audio(cx))
             .child(self.more_settings("audio", cx, move |this, cx| {
                 div()
@@ -3443,6 +3444,25 @@ impl EditorWindow {
                                 })),
                         )
                         .child(self.render_caption_review_button(cx)),
+                )
+                .child(
+                    ui::EditorButton::plain(&theme, "caption-ai-voice")
+                        .tinted(&theme)
+                        .start()
+                        .height(px(32.))
+                        .left_icon("icons/volume-2.svg")
+                        .right_icon("icons/chevron-right.svg")
+                        .right_icon_end(true)
+                        .icon_size(px(14.))
+                        .label(if self.ai_voice_needs_update() {
+                            tr::editor::ai_voice::captions_entry_update()
+                        } else {
+                            tr::editor::ai_voice::captions_entry()
+                        })
+                        .disabled(generating)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_ai_voice_panel(window, cx)),
+                        ),
                 )
                 .into_any_element()
         });

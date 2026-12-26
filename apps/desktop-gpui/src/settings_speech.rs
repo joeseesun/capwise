@@ -20,20 +20,6 @@ use crate::{
     store, ui,
 };
 
-const VOICES: &[(&str, &str)] = &[
-    (speech::VOICE, "Vivi 2.0"),
-    ("zh_male_liufei_uranus_bigtts", "刘飞 2.0"),
-    ("zh_female_xiaohe_uranus_bigtts", "小何 2.0"),
-    ("zh_male_m191_uranus_bigtts", "云舟 2.0"),
-    ("zh_male_taocheng_uranus_bigtts", "小天 2.0"),
-    ("zh_male_shenyeboke_uranus_bigtts", "深夜播客 2.0"),
-    ("zh_male_youyoujunzi_uranus_bigtts", "悠悠君子 2.0"),
-    ("zh_female_shuangkuaisisi_uranus_bigtts", "爽快思思 2.0"),
-    ("zh_female_cancan_uranus_bigtts", "知性灿灿 2.0"),
-    ("en_male_tim_uranus_bigtts", "Tim"),
-    ("en_female_dacey_uranus_bigtts", "Dacey"),
-];
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Credential {
     Checking,
@@ -111,7 +97,11 @@ impl SpeechSettings {
     fn voice_index(&self, cx: &gpui::App) -> Option<usize> {
         let settings = self.settings(cx);
         (settings.resource_id == speech::MODEL)
-            .then(|| VOICES.iter().position(|(id, _)| *id == settings.speaker))
+            .then(|| {
+                speech::VOICE_PRESETS
+                    .iter()
+                    .position(|preset| preset.id == settings.speaker)
+            })
             .flatten()
     }
 
@@ -132,10 +122,10 @@ impl Drop for SpeechSettings {
 impl SettingsWindow {
     pub(crate) fn speech_voice_items(&self, cx: &gpui::App) -> Vec<ui::MenuItem> {
         let selected = self.pages.speech.voice_index(cx);
-        VOICES
+        speech::VOICE_PRESETS
             .iter()
             .enumerate()
-            .map(|(index, (_, name))| ui::MenuItem::new(*name, selected == Some(index)))
+            .map(|(index, preset)| ui::MenuItem::new(preset.name, selected == Some(index)))
             .chain([ui::MenuItem::new(
                 tr::settings::speech::custom_voice(),
                 selected.is_none(),
@@ -149,11 +139,13 @@ impl SettingsWindow {
             return;
         }
         state.stop_preview();
-        if let Some((id, _)) = VOICES.get(index) {
+        if let Some(preset) = speech::VOICE_PRESETS.get(index) {
             state
                 .model
                 .update(cx, |input, cx| input.set_text(speech::MODEL, cx));
-            state.voice.update(cx, |input, cx| input.set_text(*id, cx));
+            state
+                .voice
+                .update(cx, |input, cx| input.set_text(preset.id, cx));
             state.advanced = false;
         } else {
             state.advanced = true;
@@ -201,14 +193,14 @@ impl SettingsWindow {
             return;
         }
         let draft_key = state.key.read(cx).text().trim().to_string();
-        let preview_text = match settings.speaker.as_str() {
-            voice if VOICES.iter().any(|(id, _)| *id == voice) && voice.starts_with("en_") => {
+        let preview_text = match speech::voice_preset(settings.speaker.as_str()) {
+            Some(preset) if preset.language == speech::VoiceLanguage::English => {
                 "Let's record a clear product demo. Start with the screen, then add your own narration."
             }
-            voice if VOICES.iter().any(|(id, _)| *id == voice) => {
+            Some(_) => {
                 "今天用一分钟演示如何录制一段清晰的产品视频。先选好录制区域，再加上自己的讲解。"
             }
-            _ => tr::settings::speech::sample(),
+            None => tr::settings::speech::sample(),
         };
         let cancel = preview.then(|| Arc::new(AtomicBool::new(false)));
         state.preview = cancel.clone();
@@ -372,7 +364,7 @@ impl SettingsWindow {
             };
             let voice = state
                 .voice_index(cx)
-                .map(|index| VOICES[index].1)
+                .map(|index| speech::VOICE_PRESETS[index].name)
                 .unwrap_or_else(tr::settings::speech::custom_voice);
             let previewing = state.preview.is_some();
             let voice_card = self

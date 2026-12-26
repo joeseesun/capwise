@@ -319,6 +319,7 @@ impl EditorWindow {
             self.show_notice(error, window, cx);
             return;
         }
+        self.sidebar.ai_voice.stop_audition();
         self.library_audition = None;
         self.audio_library.audition_failed = false;
         self.stop_playback(cx);

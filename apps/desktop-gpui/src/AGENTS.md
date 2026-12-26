@@ -3,6 +3,7 @@
 > L2 | Parent: ../../../AGENTS.md
 
 `editor_audio.rs` 提供配乐和音频导入，在配音录制期间暂停素材试听。
+`editor_ai_voice.rs` 基于豆包语音合成 2.0 按字幕时间轴试听、合成、缓存、智能变速对齐并一键替换或恢复原声。
 `editor_window.rs` 提供工程时间线和配音侧栏的预览通道。
 `app_windows.rs` 按播放请求标记引擎停止事件。
 `editor_voiceover.rs` 确定配音目标，停止后按测得电平写入可撤销的音频片段。

@@ -15,6 +15,7 @@ const CAPWISE_KEYS: &[&str] = &[
     "brand.",
     "dialog.teleprompter.assist.",
     "dialog.teleprompter.follow.",
+    "editor.ai_voice.",
     "editor.assets.",
     "editor.cover.",
     "editor.cover_controls.",

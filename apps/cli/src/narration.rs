@@ -434,6 +434,7 @@ mod tests {
 
     fn synthetic_audio() -> speech::Audio {
         speech::Audio {
+            pcm: vec![1, 2, 3, 4],
             wav: vec![1, 2, 3, 4],
             seconds: 1.0,
             sentences: vec![speech::Sentence {

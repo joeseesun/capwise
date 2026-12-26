@@ -1664,7 +1664,7 @@ pub struct EditorWindow {
     /// Imported audio waveforms are re-checked after a timeline rebuild, at
     /// most one load runs at a time, and each file's last requested source
     /// range is kept so a file that never decodes is not retried every frame.
-    imported_waveforms_stale: bool,
+    pub(crate) imported_waveforms_stale: bool,
     imported_waveforms_loading: bool,
     imported_waveform_requests: HashMap<String, (usize, usize)>,
 
@@ -2800,7 +2800,7 @@ impl EditorWindow {
     /// playback reads, so a file is decoded once for both and the waveform
     /// only adds a single pass over samples already in memory. Nothing runs
     /// while a drag is live; the drop's rebuild picks the final range up.
-    fn sync_imported_waveforms(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_imported_waveforms(&mut self, cx: &mut Context<Self>) {
         if !self.imported_waveforms_stale
             || self.imported_waveforms_loading
             || self.drag.is_some()
@@ -4192,6 +4192,7 @@ impl EditorWindow {
         preview: Option<VoiceoverPreview>,
         cx: &mut Context<Self>,
     ) {
+        self.sidebar.ai_voice.stop_audition();
         self.audio_library.online.cancel_preview();
         self.stop_canvas_text_edit(cx);
         self.library_audition = None;
@@ -9500,6 +9501,9 @@ impl EditorWindow {
     pub(crate) fn busy_reason(&self) -> Option<&'static str> {
         if self.voiceover.is_busy() {
             return Some(tr::editor::voiceover::busy());
+        }
+        if self.sidebar.ai_voice.is_synthesizing() {
+            return Some(tr::editor::ai_voice::busy());
         }
         if self
             .export
