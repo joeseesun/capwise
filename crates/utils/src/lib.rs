@@ -24,6 +24,7 @@ pub mod log_upload;
 pub mod macos_qos;
 pub mod operation_diagnostics;
 pub mod process;
+pub mod recording_stop;
 #[cfg(feature = "speech")]
 pub mod speech;
 #[cfg(any(windows, test))]
