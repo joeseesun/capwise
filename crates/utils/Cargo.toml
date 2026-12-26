@@ -5,6 +5,7 @@ edition = "2024"
 
 [features]
 speech = ["dep:base64", "dep:reqwest", "uuid/v4"]
+llm-endpoint = ["dep:reqwest"]
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.29.0", features = ["fs"] }
