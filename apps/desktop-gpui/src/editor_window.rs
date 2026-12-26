@@ -7504,9 +7504,10 @@ impl EditorWindow {
         self.end_field_edit(cx);
         self.audio_picker = None;
         self.library_audition = None;
+        self.sidebar.ai_voice.close();
     }
 
-    fn reveal_audio_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn reveal_audio_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.transcript.open {
             self.toggle_transcript(window, cx);
         }

@@ -12,6 +12,7 @@ use crate::{i18n::tr, store};
 
 const SECTION: &str = "capwise_ai";
 const LLM_DEFAULT: &str = "llmDefault";
+const TTS_DEFAULT: &str = "ttsDefault";
 const KEYCHAIN_SERVICE: &str = cap_utils::speech::KEYCHAIN_SERVICE;
 const LEGACY_KEYCHAIN_SERVICE: &str = cap_utils::speech::LEGACY_RECOGNITION_SERVICE;
 
@@ -355,6 +356,9 @@ pub fn remove_checked(kind: Kind, id: &str) -> Result<(), String> {
         if kind == Kind::Llm && section.get(LLM_DEFAULT).and_then(Value::as_str) == Some(id) {
             section.remove(LLM_DEFAULT);
         }
+        if kind == Kind::Tts && section.get(TTS_DEFAULT).and_then(Value::as_str) == Some(id) {
+            section.remove(TTS_DEFAULT);
+        }
         true
     });
     if saved {
@@ -375,6 +379,19 @@ pub fn llm_default() -> Option<String> {
 
 pub fn set_llm_default(id: &str) -> bool {
     store::set_store_setting(SECTION, LLM_DEFAULT, Value::String(id.to_string()))
+}
+
+pub fn tts_default() -> Option<String> {
+    read_section(|section| {
+        section
+            .get(TTS_DEFAULT)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    })
+}
+
+pub fn set_tts_default(id: &str) -> bool {
+    store::set_store_setting(SECTION, TTS_DEFAULT, Value::String(id.to_string()))
 }
 
 pub(crate) fn set_llm_default_if_empty(id: &str) {

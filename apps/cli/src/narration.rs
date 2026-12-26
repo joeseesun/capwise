@@ -78,12 +78,28 @@ impl NarrationArgs {
 
     async fn apply(self) -> Result<Value> {
         self.apply_with(&speech::app_store_path(), |settings, text, captions, reuse_recognition| async move {
-            let key = speech_key(reuse_recognition).ok_or_else(|| {
-                error("TTS_NOT_CONFIGURED", "Set a Doubao Speech API key in Capwise AI Models or CAPWISE_DOUBAO_TTS_API_KEY")
-            })?;
-            speech::synthesize(&settings, &key, &text, captions)
-                .await
-                .map_err(|message| error("TTS_FAILED", message))
+            let keys = speech_keys(reuse_recognition);
+            if keys.is_empty() {
+                return Err(error(
+                    "TTS_NOT_CONFIGURED",
+                    "Set a Doubao Speech API key in Capwise AI Models or CAPWISE_DOUBAO_TTS_API_KEY",
+                ));
+            }
+            let mut last_error = String::new();
+            for (index, key) in keys.iter().enumerate() {
+                match speech::synthesize(&settings, key, &text, captions).await {
+                    Ok(audio) => return Ok(audio),
+                    Err(message) => {
+                        let has_next = index + 1 < keys.len();
+                        if has_next && speech::is_auth_or_permission_error(&message) {
+                            last_error = message;
+                            continue;
+                        }
+                        return Err(error("TTS_FAILED", message));
+                    }
+                }
+            }
+            Err(error("TTS_FAILED", last_error))
         })
         .await
     }
@@ -367,40 +383,46 @@ fn add_captions(
     Ok(track.len())
 }
 
-fn speech_key(reuse_recognition: bool) -> Option<String> {
-    let env = std::env::var("CAPWISE_DOUBAO_TTS_API_KEY")
-        .ok()
-        .map(|key| key.trim().to_string())
-        .filter(|key| !key.is_empty());
+fn speech_keys(reuse_recognition: bool) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut push = |candidate: Option<String>| {
+        if let Some(key) = candidate
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            && !keys.contains(&key)
+        {
+            keys.push(key);
+        }
+    };
     #[cfg(target_os = "macos")]
-    let env = env.or_else(|| {
-        let read = |service, account| {
-            security_framework::passwords::get_generic_password(service, account)
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok())
-                .filter(|key| !key.is_empty())
-        };
-        read(speech::KEYCHAIN_SERVICE, speech::KEYCHAIN_ACCOUNT).or_else(|| {
-            reuse_recognition
-                .then(|| {
-                    read(speech::KEYCHAIN_SERVICE, speech::RECOGNITION_ACCOUNT)
-                        .or_else(|| read(speech::LEGACY_RECOGNITION_SERVICE, "doubao"))
-                })
-                .flatten()
-        })
-    });
+    let read = |service, account| {
+        security_framework::passwords::get_generic_password(service, account)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    };
+    #[cfg(target_os = "macos")]
+    push(read(speech::KEYCHAIN_SERVICE, speech::KEYCHAIN_ACCOUNT));
     #[cfg(windows)]
-    let env = env.or_else(|| {
-        let read = cap_utils::windows_credentials::read;
-        read(speech::KEYCHAIN_SERVICE, speech::KEYCHAIN_ACCOUNT).or_else(|| {
-            reuse_recognition
-                .then(|| read(speech::KEYCHAIN_SERVICE, speech::RECOGNITION_ACCOUNT))
-                .flatten()
-        })
-    });
+    push(cap_utils::windows_credentials::read(
+        speech::KEYCHAIN_SERVICE,
+        speech::KEYCHAIN_ACCOUNT,
+    ));
+    push(std::env::var("CAPWISE_DOUBAO_TTS_API_KEY").ok());
+    if reuse_recognition {
+        #[cfg(target_os = "macos")]
+        {
+            push(read(speech::KEYCHAIN_SERVICE, speech::RECOGNITION_ACCOUNT));
+            push(read(speech::LEGACY_RECOGNITION_SERVICE, "doubao"));
+        }
+        #[cfg(windows)]
+        push(cap_utils::windows_credentials::read(
+            speech::KEYCHAIN_SERVICE,
+            speech::RECOGNITION_ACCOUNT,
+        ));
+    }
     #[cfg(not(any(target_os = "macos", windows)))]
     let _ = reuse_recognition;
-    env
+    keys
 }
 
 fn write_audio(project: &Path, relative: &str, bytes: &[u8]) -> Result<PathBuf> {

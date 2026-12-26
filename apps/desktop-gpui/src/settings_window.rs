@@ -247,6 +247,7 @@ impl Page {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MenuKind {
     Countdown,
+    SpeechDefaultProvider,
     SpeechVoice,
     PrompterModel,
     PrompterMode,
@@ -1686,6 +1687,7 @@ impl SettingsWindow {
     /// One row per option, check-marked when it is the value in force.
     fn menu_items(&self, kind: MenuKind, cx: &gpui::App) -> Vec<ui::MenuItem> {
         match kind {
+            MenuKind::SpeechDefaultProvider => self.speech_default_provider_items(),
             MenuKind::SpeechVoice => self.speech_voice_items(cx),
             MenuKind::PrompterModel
             | MenuKind::PrompterMode
@@ -1766,6 +1768,7 @@ impl SettingsWindow {
     ) {
         self.close_menu(window, cx);
         match kind {
+            MenuKind::SpeechDefaultProvider => self.choose_speech_default_provider(index, cx),
             MenuKind::SpeechVoice => self.choose_speech_voice(index, cx),
             MenuKind::PrompterModel
             | MenuKind::PrompterMode
