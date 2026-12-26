@@ -1,5 +1,5 @@
-//! [INPUT]: 更新清单、已验证的更新包和当前工作状态。
-//! [OUTPUT]: 检查、下载和安排安装重启。
+//! [INPUT]: 更新清单、更新包、选区窗口与录制准备状态。
+//! [OUTPUT]: 录制准备期间延后自动提示和安装重启。
 //! [POS]: 保存工程后将 macOS 更新交给独立安装进程。
 //! [PROTOCOL]: Update this header on change, then check AGENTS.md
 
@@ -10,6 +10,7 @@ use gpui::{App, Global};
 use semver::Version;
 
 use crate::{
+    app_windows::{self, AppWindows},
     i18n::tr,
     installer::{self, ArtifactKind, Release},
     session::RecordingSession,
@@ -102,8 +103,6 @@ fn qualifies(current: &Version, remote: &Version) -> bool {
     remote > current || (!current.pre.is_empty() && remote.pre.is_empty() && remote != current)
 }
 
-/// A check the user asked for answers now; a scheduled one waits for the
-/// work in flight to finish before showing its modal prompt.
 fn holds_scheduled_prompt(manual: bool, busy: bool) -> bool {
     !manual && busy
 }
@@ -125,9 +124,25 @@ async fn available_release() -> Result<Option<Release>, String> {
         .map(|candidate| candidate.filter(|remote| qualifies(&current, &remote.version)))
 }
 
+fn capture_blocks_update(picking: bool, preparing: bool, recording: bool) -> bool {
+    picking || preparing || recording
+}
+
 pub(crate) fn work_in_flight(cx: &mut App) -> bool {
-    RecordingSession::recording_in_flight(cx)
-        || crate::app_windows::export_in_flight(cx)
+    let windows = cx.try_global::<AppWindows>();
+    let picking = windows.is_some_and(|windows| !windows.overlays.is_empty());
+    let preparing = app_windows::clean_capture_pending(cx)
+        || windows.is_some_and(|windows| {
+            windows
+                .main
+                .read(cx)
+                .is_ok_and(|view| view.is_preparing_recording())
+        });
+    capture_blocks_update(
+        picking,
+        preparing,
+        RecordingSession::recording_in_flight(cx),
+    ) || crate::app_windows::export_in_flight(cx)
         || crate::import::imports_in_flight(cx)
         || crate::transcription::work_in_flight()
 }
@@ -585,9 +600,6 @@ pub(crate) fn schedule_startup_check(cx: &mut App) {
                 continue;
             }
 
-            // The prompt is modal and brings Capwise forward, so an automatic
-            // check holds it until a recording, export, import or
-            // transcription has finished rather than interrupting it.
             let mut superseded = false;
             if holds_scheduled_prompt(manual, cx.update(work_in_flight)) {
                 // Leave the menu's Check for Update row usable for the length
@@ -766,8 +778,10 @@ fn start_download(release: Release, cx: &mut App) {
                     let scheduler = cx.global_mut::<UpdateScheduler>();
                     scheduler.last_error = Some(message);
                     set_status(UpdateStatus::Available { version }, cx);
-                    crate::platform::activate_app();
-                    crate::app_windows::open_update_window(cx);
+                    if !work_in_flight(cx) {
+                        crate::platform::activate_app();
+                        app_windows::open_update_window(cx);
+                    }
                 }
             }
         });
@@ -1046,6 +1060,21 @@ mod tests {
         assert!(!holds_scheduled_prompt(false, false));
         assert!(!holds_scheduled_prompt(true, true));
         assert!(!holds_scheduled_prompt(true, false));
+    }
+
+    #[test]
+    fn automatic_updates_wait_from_target_selection_through_recording() {
+        for (picking, preparing, recording) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+            (true, false, true),
+        ] {
+            let busy = capture_blocks_update(picking, preparing, recording);
+            assert!(holds_scheduled_prompt(false, busy));
+            assert!(!holds_scheduled_prompt(true, busy));
+        }
+        assert!(!capture_blocks_update(false, false, false));
     }
 
     #[test]
