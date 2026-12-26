@@ -6514,6 +6514,26 @@ impl EditorWindow {
                         })),
                 )
             })
+            .when(
+                crate::editor_ai_voice::is_ai_voice_path(&segment.path),
+                |row| {
+                    row.child(
+                        ui::EditorButton::plain(
+                            &theme,
+                            SharedString::from(format!("audio-ai-voice-change-{index}")),
+                        )
+                        .tinted(&theme)
+                        .left_icon("icons/volume-2.svg")
+                        .icon_size(px(13.))
+                        .text_size(px(12.))
+                        .label(tr::editor::ai_voice::panel_change_voice())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.set_selection(None, cx);
+                            this.open_ai_voice_panel(window, cx);
+                        })),
+                    )
+                },
+            )
             .child(
                 ui::EditorButton::plain(
                     &theme,

@@ -867,6 +867,7 @@ impl EditorWindow {
         if self.voiceover.is_busy() {
             return;
         }
+        self.sidebar.ai_voice.stop_audition();
         self.audio_library.audition_failed = false;
         let was_playing = self
             .library_audition

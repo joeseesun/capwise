@@ -1,3 +1,8 @@
+//! [INPUT]: 读取生成的语言目录、各界面键分组和源码调用点。
+//! [OUTPUT]: 校验英文原文、占位符、界面宽度和文案引用。
+//! [POS]: 将灵录新增文案与上游迁移原文分开核对。
+//! [PROTOCOL]: Update this header on change, then check AGENTS.md
+
 use super::*;
 
 #[test]
@@ -15,10 +20,12 @@ const CAPWISE_KEYS: &[&str] = &[
     "brand.",
     "dialog.teleprompter.assist.",
     "dialog.teleprompter.follow.",
+    "editor.ai_voice.",
     "editor.assets.",
     "editor.cover.",
     "editor.cover_controls.",
     "editor.cover_templates.",
+    "editor.regenerate.",
     "editor.review.",
     "editor.setup.",
     "editor.title_card_library.",
@@ -33,10 +40,13 @@ const CAPWISE_KEYS: &[&str] = &[
     "menu.file.open_unsupported",
     "menu.window.recorder",
     "settings.ai.",
-    "settings.cover.",
     "settings.about.",
+    "settings.avatars.",
+    "settings.cover.",
+    "settings.general.app_icon.",
     "settings.general.recording.auto_captions.",
     "settings.nav.about",
+    "settings.nav.avatars",
     "settings.review.",
     "settings.stock.",
     "settings.speech.preview_failed",
@@ -604,7 +614,6 @@ fn english_matches_the_literals_it_replaced() {
         (tr::editor::workbench::added_audio(), "Added audio".into()),
         (tr::editor::workbench::audio_empty(), "Record a voiceover or add music using the buttons above.".into()),
         (tr::editor::workbench::adjust(), "Adjust".into()),
-        (tr::editor::workbench::recognize_again(), "Recognize again".into()),
         (tr::editor::workbench::text_video_edit(), "Edit video by text".into()),
         (tr::editor::workbench::video_edit_hint(), "Deleting text here also cuts the corresponding video.".into()),
         (tr::editor::workbench::caption_empty(), "Generate captions from your recording to start editing.".into()),
@@ -1092,10 +1101,6 @@ fn capwise_product_messages_preserve_arguments() {
         (
             tr::editor::title_cards::export_saved("1920 × 1080", "/exports/封面.png"),
             "Saved 1920 × 1080 PNG: /exports/封面.png",
-        ),
-        (
-            tr::editor::voiceover::position("00:12", 3),
-            "Start 00:12 · Audio track 3",
         ),
         (
             tr::editor::voiceover::asset_name("00:12"),

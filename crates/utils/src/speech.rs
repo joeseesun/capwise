@@ -16,8 +16,111 @@ pub const API_KEY_URL: &str =
 pub const MODEL: &str = "seed-tts-2.0";
 pub const VOICE: &str = "zh_female_vv_uranus_bigtts";
 pub const ENDPOINT: &str = "https://openspeech.bytedance.com/api/v3/tts/unidirectional";
-const SAMPLE_RATE: u32 = 24_000;
+pub const SAMPLE_RATE: u32 = 24_000;
 const MAX_PCM_BYTES: usize = SAMPLE_RATE as usize * 2 * 600;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceGender {
+    Female,
+    Male,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceLanguage {
+    Chinese,
+    English,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoicePreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub gender: VoiceGender,
+    pub language: VoiceLanguage,
+}
+
+pub const VOICE_PRESETS: &[VoicePreset] = &[
+    VoicePreset {
+        id: VOICE,
+        name: "Vivi 2.0",
+        gender: VoiceGender::Female,
+        language: VoiceLanguage::Chinese,
+    },
+    VoicePreset {
+        id: "zh_male_shenyeboke_uranus_bigtts",
+        name: "深夜播客 2.0",
+        gender: VoiceGender::Male,
+        language: VoiceLanguage::Chinese,
+    },
+    VoicePreset {
+        id: "zh_female_cancan_uranus_bigtts",
+        name: "知性灿灿 2.0",
+        gender: VoiceGender::Female,
+        language: VoiceLanguage::Chinese,
+    },
+    VoicePreset {
+        id: "zh_male_liufei_uranus_bigtts",
+        name: "刘飞 2.0",
+        gender: VoiceGender::Male,
+        language: VoiceLanguage::Chinese,
+    },
+    VoicePreset {
+        id: "zh_female_shuangkuaisisi_uranus_bigtts",
+        name: "爽快思思 2.0",
+        gender: VoiceGender::Female,
+        language: VoiceLanguage::Chinese,
+    },
+    VoicePreset {
+        id: "zh_male_m191_uranus_bigtts",
+        name: "云舟 2.0",
+        gender: VoiceGender::Male,
+        language: VoiceLanguage::Chinese,
+    },
+    VoicePreset {
+        id: "zh_female_xiaohe_uranus_bigtts",
+        name: "小何 2.0",
+        gender: VoiceGender::Female,
+        language: VoiceLanguage::Chinese,
+    },
+    VoicePreset {
+        id: "zh_male_taocheng_uranus_bigtts",
+        name: "小天 2.0",
+        gender: VoiceGender::Male,
+        language: VoiceLanguage::Chinese,
+    },
+    VoicePreset {
+        id: "zh_male_youyoujunzi_uranus_bigtts",
+        name: "悠悠君子 2.0",
+        gender: VoiceGender::Male,
+        language: VoiceLanguage::Chinese,
+    },
+    VoicePreset {
+        id: "en_male_tim_uranus_bigtts",
+        name: "Tim",
+        gender: VoiceGender::Male,
+        language: VoiceLanguage::English,
+    },
+    VoicePreset {
+        id: "en_female_dacey_uranus_bigtts",
+        name: "Dacey",
+        gender: VoiceGender::Female,
+        language: VoiceLanguage::English,
+    },
+];
+
+pub fn voice_preset(speaker: &str) -> Option<&'static VoicePreset> {
+    VOICE_PRESETS.iter().find(|preset| preset.id == speaker)
+}
+
+pub fn voice_display_name(speaker: &str) -> Option<&'static str> {
+    voice_preset(speaker).map(|preset| preset.name)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SynthesisOptions {
+    pub captions: bool,
+    pub speech_rate: i32,
+}
 
 pub fn can_reuse_recognition_key(section: &serde_json::Map<String, serde_json::Value>) -> bool {
     section
@@ -109,6 +212,7 @@ pub struct Word {
 }
 
 pub struct Audio {
+    pub pcm: Vec<u8>,
     pub wav: Vec<u8>,
     pub seconds: f64,
     pub sentences: Vec<Sentence>,
@@ -127,7 +231,37 @@ pub async fn synthesize(
     text: &str,
     captions: bool,
 ) -> Result<Audio, String> {
-    synthesize_at(ENDPOINT, settings, key, text, captions).await
+    synthesize_with_options(
+        settings,
+        key,
+        text,
+        SynthesisOptions {
+            captions,
+            speech_rate: 0,
+        },
+    )
+    .await
+}
+
+pub async fn synthesize_with_options(
+    settings: &Settings,
+    key: &str,
+    text: &str,
+    options: SynthesisOptions,
+) -> Result<Audio, String> {
+    synthesize_at(ENDPOINT, settings, key, text, options).await
+}
+
+fn build_audio_params(options: SynthesisOptions) -> serde_json::Value {
+    let speech_rate = options.speech_rate.clamp(-50, 100);
+    let mut audio_params = serde_json::Map::new();
+    audio_params.insert("format".into(), json!("pcm"));
+    audio_params.insert("sample_rate".into(), json!(SAMPLE_RATE));
+    audio_params.insert("enable_subtitle".into(), json!(options.captions));
+    if speech_rate != 0 {
+        audio_params.insert("speech_rate".into(), json!(speech_rate));
+    }
+    serde_json::Value::Object(audio_params)
 }
 
 async fn synthesize_at(
@@ -135,7 +269,7 @@ async fn synthesize_at(
     settings: &Settings,
     key: &str,
     text: &str,
-    captions: bool,
+    options: SynthesisOptions,
 ) -> Result<Audio, String> {
     settings.validate()?;
     validate_text(text)?;
@@ -154,9 +288,7 @@ async fn synthesize_at(
             "req_params": {
                 "text": text.trim(),
                 "speaker": settings.speaker,
-                "audio_params": {
-                    "format": "pcm", "sample_rate": SAMPLE_RATE, "enable_subtitle": captions
-                }
+                "audio_params": build_audio_params(options),
             }
         }))
         .send()
@@ -191,8 +323,9 @@ async fn synthesize_at(
         }
     }
     append_chunk(&pending, &mut pcm, &mut sentences)?;
-    let (wav, seconds) = pcm_to_wav(pcm)?;
+    let (wav, seconds) = pcm_bytes_to_wav(&pcm)?;
     Ok(Audio {
+        pcm,
         wav,
         seconds,
         sentences,
@@ -232,7 +365,7 @@ fn append_chunk(
     Ok(())
 }
 
-fn pcm_to_wav(pcm: Vec<u8>) -> Result<(Vec<u8>, f64), String> {
+pub fn pcm_bytes_to_wav(pcm: &[u8]) -> Result<(Vec<u8>, f64), String> {
     if pcm.is_empty()
         || !pcm.len().is_multiple_of(2)
         || !pcm.chunks_exact(2).any(|sample| sample != [0, 0])
@@ -250,7 +383,7 @@ fn pcm_to_wav(pcm: Vec<u8>) -> Result<(Vec<u8>, f64), String> {
     wav.extend_from_slice(&[2, 0, 16, 0]);
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&bytes.to_le_bytes());
-    wav.extend_from_slice(&pcm);
+    wav.extend_from_slice(pcm);
     Ok((wav, f64::from(bytes) / f64::from(SAMPLE_RATE * 2)))
 }
 
@@ -311,10 +444,20 @@ mod tests {
             speaker: "test_voice".into(),
             ..Default::default()
         };
-        let audio = synthesize_at(&endpoint, &settings, "synthetic-api-key", "你好", true)
-            .await
-            .unwrap();
+        let audio = synthesize_at(
+            &endpoint,
+            &settings,
+            "synthetic-api-key",
+            "你好",
+            SynthesisOptions {
+                captions: true,
+                speech_rate: 0,
+            },
+        )
+        .await
+        .unwrap();
         server.await.unwrap();
+        assert_eq!(audio.pcm, vec![1, 0, 2, 0, 3, 0, 4, 0]);
         assert_eq!(&audio.wav[..4], b"RIFF");
         assert_eq!(&audio.wav[44..], &[1, 0, 2, 0, 3, 0, 4, 0]);
         assert!((audio.seconds - 4.0 / 24_000.0).abs() < f64::EPSILON);
@@ -324,8 +467,43 @@ mod tests {
     #[test]
     fn partial_and_silent_responses_are_not_audio() {
         assert!(append_chunk(br#"{"code":45000000}"#, &mut Vec::new(), &mut Vec::new()).is_err());
-        assert!(pcm_to_wav(vec![1, 0, 2]).is_err());
-        assert!(pcm_to_wav(vec![0, 0]).is_err());
+        assert!(pcm_bytes_to_wav(&[1, 0, 2]).is_err());
+        assert!(pcm_bytes_to_wav(&[0, 0]).is_err());
+    }
+
+    #[test]
+    fn voice_presets_validate_and_speech_rate_clamps_in_payload() {
+        assert!(!VOICE_PRESETS.is_empty());
+        for preset in VOICE_PRESETS {
+            let settings = Settings {
+                resource_id: MODEL.into(),
+                speaker: preset.id.into(),
+            };
+            assert!(settings.validate().is_ok(), "invalid preset {}", preset.id);
+            assert_eq!(voice_display_name(preset.id), Some(preset.name));
+        }
+        assert!(
+            build_audio_params(SynthesisOptions {
+                captions: false,
+                speech_rate: 0,
+            })
+            .get("speech_rate")
+            .is_none()
+        );
+        assert_eq!(
+            build_audio_params(SynthesisOptions {
+                captions: false,
+                speech_rate: -99,
+            })["speech_rate"],
+            -50
+        );
+        assert_eq!(
+            build_audio_params(SynthesisOptions {
+                captions: true,
+                speech_rate: 250,
+            })["speech_rate"],
+            100
+        );
     }
 
     #[test]
