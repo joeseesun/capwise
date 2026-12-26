@@ -67,13 +67,91 @@ pub(crate) fn is_ai_voice_path(path: &str) -> bool {
     path.starts_with(AI_VOICE_PATH_PREFIX)
 }
 
-pub(crate) fn project_has_ai_voice(project: &ProjectConfiguration) -> bool {
+pub(crate) fn project_has_any_ai_voice(project: &ProjectConfiguration) -> bool {
     project.timeline.as_ref().is_some_and(|timeline| {
         timeline
             .audio_segments
             .iter()
             .any(|segment| is_ai_voice_path(&segment.path))
     })
+}
+
+pub(crate) fn project_has_ai_voice(project: &ProjectConfiguration) -> bool {
+    project.timeline.as_ref().is_some_and(|timeline| {
+        timeline
+            .audio_segments
+            .iter()
+            .any(|segment| segment.enabled && is_ai_voice_path(&segment.path))
+    })
+}
+
+fn voice_path_tag(provider_id: &str, speaker: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(provider_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(speaker.as_bytes());
+    let hex = format!("{:x}", hasher.finalize());
+    hex[..12].to_string()
+}
+
+fn segment_matches_voice(
+    segment: &AudioTrackSegment,
+    project: &ProjectConfiguration,
+    provider_id: &str,
+    speaker: &str,
+) -> bool {
+    if !is_ai_voice_path(&segment.path) {
+        return false;
+    }
+    let filename = segment
+        .path
+        .strip_prefix(AI_VOICE_PATH_PREFIX)
+        .unwrap_or(&segment.path);
+    let tagged_prefix = format!("ai-voice-{}-", voice_path_tag(provider_id, speaker));
+    if filename.starts_with(&tagged_prefix) {
+        return true;
+    }
+    let is_legacy_untagged = filename
+        .strip_prefix("ai-voice-")
+        .and_then(|rest| rest.strip_suffix(".wav"))
+        .is_some_and(|stem| uuid::Uuid::parse_str(stem).is_ok());
+    if is_legacy_untagged {
+        return project
+            .audio
+            .ai_voice_provider
+            .as_deref()
+            .unwrap_or("doubao")
+            == provider_id
+            && project.audio.ai_voice_speaker.as_deref() == Some(speaker);
+    }
+    false
+}
+
+fn find_matching_ai_voice_index(
+    project: &ProjectConfiguration,
+    provider_id: &str,
+    speaker: &str,
+) -> Option<usize> {
+    let segments = &project.timeline.as_ref()?.audio_segments;
+    segments
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, seg)| seg.enabled && segment_matches_voice(seg, project, provider_id, speaker))
+        .or_else(|| {
+            segments
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, seg)| segment_matches_voice(seg, project, provider_id, speaker))
+        })
+        .map(|(idx, _)| idx)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ApplyMode {
+    NewTrack,
+    UpdateCurrentTrack,
 }
 
 struct VoiceRow<'a> {
@@ -653,9 +731,15 @@ fn write_cached_pcm(dir: &Path, path: &Path, pcm: &[u8]) {
     }
 }
 
-fn write_wav_file(project: &Path, wav_bytes: &[u8]) -> Result<String, String> {
+fn write_wav_file(
+    project: &Path,
+    provider_id: &str,
+    speaker: &str,
+    wav_bytes: &[u8],
+) -> Result<String, String> {
     let dir = ensure_ai_voice_dir(project, None)?;
-    let filename = format!("ai-voice-{}.wav", uuid::Uuid::new_v4());
+    let tag = voice_path_tag(provider_id, speaker);
+    let filename = format!("ai-voice-{tag}-{}.wav", uuid::Uuid::new_v4());
     let dest = dir.join(&filename);
     let mut temp = tempfile::Builder::new()
         .prefix(".ai-voice-")
@@ -684,12 +768,13 @@ struct ApplyAiVoice {
     signature: String,
     mute_original_mic: bool,
     has_microphone: bool,
+    mode: ApplyMode,
 }
 
 fn apply_ai_voice_to_project(
     project: &mut ProjectConfiguration,
     params: ApplyAiVoice,
-) -> Option<u32> {
+) -> Option<(u32, bool)> {
     let ApplyAiVoice {
         relative_path,
         track_name,
@@ -702,40 +787,65 @@ fn apply_ai_voice_to_project(
         signature,
         mute_original_mic,
         has_microphone,
+        mode,
     } = params;
+    let update_index = (mode == ApplyMode::UpdateCurrentTrack)
+        .then(|| find_matching_ai_voice_index(project, &provider_id, &speaker))
+        .flatten();
     let timeline: &mut TimelineConfiguration = project.timeline.as_mut()?;
-    let existing = timeline
-        .audio_segments
-        .iter()
-        .find(|segment| is_ai_voice_path(&segment.path))
-        .map(|segment| (segment.track, segment.volume_db));
-    timeline
-        .audio_segments
-        .retain(|segment| !is_ai_voice_path(&segment.path));
-    let (lane, gain_db) = match existing {
-        Some((lane, volume_db)) => (lane, volume_db),
-        None => {
-            let lane = (0..=next_lane)
-                .find(|candidate| {
-                    !timeline
-                        .audio_segments
-                        .iter()
-                        .any(|segment| segment.track == *candidate)
-                })
-                .unwrap_or(next_lane);
-            (lane, initial_gain_db)
+    let (lane, updated_in_place) = if let Some(target_idx) = update_index {
+        for (idx, seg) in timeline.audio_segments.iter_mut().enumerate() {
+            if idx != target_idx && is_ai_voice_path(&seg.path) {
+                seg.enabled = false;
+            }
         }
+        let seg = timeline.audio_segments.get_mut(target_idx)?;
+        let lane = seg.track;
+        seg.path = relative_path;
+        seg.name = Some(track_name);
+        seg.start = start;
+        seg.end = start + duration;
+        seg.trim_start = 0.0;
+        seg.duration = Some(duration);
+        seg.enabled = true;
+        seg.fade_in = seg.fade_in.min(duration);
+        seg.fade_out = seg.fade_out.min(duration);
+        (lane, true)
+    } else {
+        for seg in &mut timeline.audio_segments {
+            if is_ai_voice_path(&seg.path) {
+                seg.enabled = false;
+            }
+        }
+        let end = start + duration;
+        let max_candidate = timeline
+            .audio_segments
+            .iter()
+            .map(|seg| seg.track.saturating_add(1))
+            .max()
+            .unwrap_or(0)
+            .max(next_lane);
+        let lane = (0..=max_candidate)
+            .find(|&candidate| {
+                !timeline
+                    .audio_segments
+                    .iter()
+                    .any(|seg| seg.track == candidate && seg.start < end && seg.end > start)
+            })
+            .unwrap_or(max_candidate);
+        let mut segment: AudioTrackSegment = crate::editor_edits::default_audio_segment(
+            start,
+            end,
+            lane,
+            relative_path,
+            track_name,
+            Some(duration),
+        );
+        segment.volume_db = initial_gain_db;
+        segment.enabled = true;
+        crate::editor_edits::insert_audio_segment(timeline, segment);
+        (lane, false)
     };
-    let mut segment: AudioTrackSegment = crate::editor_edits::default_audio_segment(
-        start,
-        start + duration,
-        lane,
-        relative_path,
-        track_name,
-        Some(duration),
-    );
-    segment.volume_db = gain_db;
-    crate::editor_edits::insert_audio_segment(timeline, segment);
 
     if has_microphone {
         if mute_original_mic {
@@ -756,40 +866,79 @@ fn apply_ai_voice_to_project(
     project.audio.ai_voice_provider = Some(provider_id);
     project.audio.ai_voice_speaker = Some(speaker);
     project.audio.ai_voice_signature = Some(signature);
-    Some(lane)
+    Some((lane, updated_in_place))
+}
+
+fn toggle_ai_voice_track_in_project(
+    project: &mut ProjectConfiguration,
+    target_index: usize,
+    mute_original_mic: bool,
+    has_microphone: bool,
+) -> Option<(u32, bool)> {
+    let timeline = project.timeline.as_mut()?;
+    let target = timeline.audio_segments.get(target_index)?;
+    if !is_ai_voice_path(&target.path) {
+        return None;
+    }
+    let lane = target.track;
+    let enable = !target.enabled;
+    if enable {
+        for (idx, seg) in timeline.audio_segments.iter_mut().enumerate() {
+            if is_ai_voice_path(&seg.path) {
+                seg.enabled = idx == target_index;
+            }
+        }
+        if has_microphone && mute_original_mic {
+            if project.audio.replaced_mic_volume_db.is_none()
+                && project.audio.mic_volume_db > MIC_MUTE_DB
+            {
+                project.audio.replaced_mic_volume_db = Some(project.audio.mic_volume_db);
+            }
+            project.audio.mic_volume_db = MIC_MUTE_DB;
+        }
+    } else {
+        timeline.audio_segments[target_index].enabled = false;
+        let any_enabled = timeline
+            .audio_segments
+            .iter()
+            .any(|seg| seg.enabled && is_ai_voice_path(&seg.path));
+        if !any_enabled {
+            if let Some(previous_db) = project.audio.replaced_mic_volume_db.take()
+                && previous_db.is_finite()
+                && previous_db > MIC_MUTE_DB
+            {
+                project.audio.mic_volume_db = previous_db;
+            } else if project.audio.mic_volume_db <= MIC_MUTE_DB {
+                project.audio.mic_volume_db = 0.0;
+            }
+        }
+    }
+    Some((lane, enable))
 }
 
 fn restore_original_voice_in_project(project: &mut ProjectConfiguration) -> bool {
-    let had_ai_segment = project.timeline.as_ref().is_some_and(|timeline| {
-        timeline
-            .audio_segments
-            .iter()
-            .any(|segment| is_ai_voice_path(&segment.path))
-    });
-    let had_meta = project.audio.ai_voice_provider.is_some()
-        || project.audio.ai_voice_speaker.is_some()
-        || project.audio.ai_voice_signature.is_some()
-        || project.audio.replaced_mic_volume_db.is_some();
-    if !had_ai_segment && !had_meta {
-        return false;
-    }
+    let mut muted_any = false;
     if let Some(timeline) = project.timeline.as_mut() {
-        timeline
-            .audio_segments
-            .retain(|segment| !is_ai_voice_path(&segment.path));
+        for segment in &mut timeline.audio_segments {
+            if is_ai_voice_path(&segment.path) && segment.enabled {
+                segment.enabled = false;
+                muted_any = true;
+            }
+        }
     }
+    let mut restored_mic = false;
     if let Some(previous_db) = project.audio.replaced_mic_volume_db.take()
         && previous_db.is_finite()
         && previous_db > MIC_MUTE_DB
     {
         project.audio.mic_volume_db = previous_db;
+        restored_mic = true;
     } else if project.audio.mic_volume_db <= MIC_MUTE_DB {
         project.audio.mic_volume_db = 0.0;
+        restored_mic = true;
     }
-    project.audio.ai_voice_provider = None;
-    project.audio.ai_voice_speaker = None;
-    project.audio.ai_voice_signature = None;
-    true
+    let cleared_sig = project.audio.ai_voice_signature.take().is_some();
+    muted_any || restored_mic || cleared_sig
 }
 
 fn voice_tag(provider_id: &str, voice: &TtsVoice) -> String {
@@ -1266,7 +1415,12 @@ impl EditorWindow {
         .detach();
     }
 
-    fn start_ai_voice_synthesis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_ai_voice_synthesis(
+        &mut self,
+        mode: ApplyMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.sidebar.ai_voice.is_synthesizing() || self.busy_reason().is_some() {
             return;
         }
@@ -1435,7 +1589,12 @@ impl EditorWindow {
             })
             .await
             .map_err(|error| error.to_string())??;
-            let rel_path = write_wav_file(&worker_project, &assembled.wav_bytes)?;
+            let rel_path = write_wav_file(
+                &worker_project,
+                &worker_config.provider_id,
+                &worker_config.speaker,
+                &assembled.wav_bytes,
+            )?;
             let full_path = worker_project.join(&rel_path);
             let validated_duration = tokio::task::spawn_blocking(move || {
                 crate::editor_audio::validate_audio_duration(&full_path)
@@ -1501,7 +1660,12 @@ impl EditorWindow {
                         }
                         let voice_name =
                             tts_providers::voice_display_name(&config.provider_id, &config.speaker);
-                        let track_name = tr::editor::ai_voice::track_name(&voice_name).to_string();
+                        let full_voice_label = format!(
+                            "{} · {voice_name}",
+                            tts_providers::provider_label(&config.provider_id)
+                        );
+                        let track_name =
+                            tr::editor::ai_voice::track_name(&full_voice_label).to_string();
                         let duration = assembled.duration.max(0.1);
                         let has_microphone =
                             this.summary().is_some_and(|summary| summary.has_microphone);
@@ -1511,10 +1675,10 @@ impl EditorWindow {
                             &rel_path,
                             &track_name,
                         );
-                        let mut placed_lane = None;
+                        let mut outcome = None;
                         let committed = this.edit_timeline_project(
                             |project| {
-                                placed_lane = apply_ai_voice_to_project(
+                                outcome = apply_ai_voice_to_project(
                                     project,
                                     ApplyAiVoice {
                                         relative_path: rel_path.clone(),
@@ -1528,9 +1692,10 @@ impl EditorWindow {
                                         signature: signature.clone(),
                                         mute_original_mic,
                                         has_microphone,
+                                        mode,
                                     },
                                 );
-                                placed_lane.is_some()
+                                outcome.is_some()
                             },
                             window,
                             cx,
@@ -1562,14 +1727,15 @@ impl EditorWindow {
                             }
                             this.imported_waveforms_stale = true;
                             this.sync_imported_waveforms(cx);
-                            if let Some(lane) = placed_lane {
+                            if let Some((lane, updated_in_place)) = outcome {
                                 this.reveal_timeline_row(TrackKind::Audio, lane, cx);
+                                let notice = if updated_in_place {
+                                    tr::editor::ai_voice::updated_notice(&full_voice_label)
+                                } else {
+                                    tr::editor::ai_voice::applied_notice(&full_voice_label)
+                                };
+                                this.show_notice(notice, window, cx);
                             }
-                            this.show_notice(
-                                tr::editor::ai_voice::applied_notice(&voice_name),
-                                window,
-                                cx,
-                            );
                         } else {
                             this.sidebar.ai_voice.error =
                                 Some(tr::editor::ai_voice::need_captions_hint().into());
@@ -1589,6 +1755,44 @@ impl EditorWindow {
             });
         })
         .detach();
+    }
+
+    fn toggle_ai_voice_track_active(
+        &mut self,
+        target_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar.ai_voice.is_synthesizing() {
+            return;
+        }
+        self.sidebar.ai_voice.stop_audition();
+        self.stop_playback(cx);
+        let mute_original_mic = self.sidebar.ai_voice.mute_original_mic;
+        let has_microphone = self.summary().is_some_and(|summary| summary.has_microphone);
+        let mut outcome = None;
+        let changed = self.edit_timeline_project(
+            |project| {
+                outcome = toggle_ai_voice_track_in_project(
+                    project,
+                    target_index,
+                    mute_original_mic,
+                    has_microphone,
+                );
+                outcome.is_some()
+            },
+            window,
+            cx,
+        );
+        if changed && let Some((lane, enabled)) = outcome {
+            if enabled {
+                self.reveal_timeline_row(TrackKind::Audio, lane, cx);
+            } else if !project_has_ai_voice(&self.project) {
+                self.show_notice(tr::editor::ai_voice::restored_notice(), window, cx);
+            }
+        }
+        self.invalidate_sidebar(cx);
+        cx.notify();
     }
 
     fn restore_original_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1775,7 +1979,11 @@ impl EditorWindow {
                     .right_icon("icons/chevron-right.svg")
                     .right_icon_end(true)
                     .icon_size(px(14.))
-                    .label(tr::editor::ai_voice::open_action())
+                    .label(if project_has_any_ai_voice(&self.project) {
+                        tr::editor::ai_voice::panel_change_voice()
+                    } else {
+                        tr::editor::ai_voice::open_action()
+                    })
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_ai_voice_panel(window, cx);
                     })),
@@ -2236,6 +2444,123 @@ impl EditorWindow {
             .flex_col()
             .gap(px(3.));
 
+        let ai_tracks: Vec<(usize, String, bool)> = self
+            .project
+            .timeline
+            .as_ref()
+            .map(|timeline| {
+                timeline
+                    .audio_segments
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, seg)| is_ai_voice_path(&seg.path))
+                    .map(|(index, seg)| {
+                        let name = seg
+                            .name
+                            .clone()
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| tr::editor::ai_voice::title().to_string());
+                        (index, name, seg.enabled)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !ai_tracks.is_empty() {
+            let mut tracks_card = div()
+                .mb(px(4.))
+                .p(px(8.))
+                .rounded(px(8.))
+                .bg(ctl_bg.opacity(0.65))
+                .border_1()
+                .border_color(line)
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text_2)
+                                .child(tr::editor::ai_voice::tracks_label()),
+                        )
+                        .when(has_active, |row| {
+                            row.child(
+                                ui::EditorButton::plain(&theme, "ai-voice-restore-top")
+                                    .outlined(&theme)
+                                    .height(px(22.))
+                                    .padding_x(px(8.))
+                                    .text_size(px(11.))
+                                    .left_icon("icons/rotate-ccw.svg")
+                                    .icon_size(px(11.))
+                                    .label(tr::editor::ai_voice::restore_original())
+                                    .disabled(synthesizing)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.restore_original_voice(window, cx);
+                                    })),
+                            )
+                        }),
+                );
+            for (index, name, enabled) in ai_tracks {
+                tracks_card = tracks_card.child(
+                    div()
+                        .id(SharedString::from(format!("ai-voice-track-toggle-{index}")))
+                        .h(px(30.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .bg(if enabled {
+                            accent.opacity(0.12)
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .border_1()
+                        .border_color(if enabled {
+                            accent.opacity(0.45)
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .when(!synthesizing, |row| {
+                            row.cursor_pointer()
+                                .when(!enabled, |row| {
+                                    row.hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.toggle_ai_voice_track_active(index, window, cx);
+                                }))
+                        })
+                        .child(
+                            svg()
+                                .path(if enabled {
+                                    "icons/volume-2.svg"
+                                } else {
+                                    "icons/volume-x.svg"
+                                })
+                                .size(px(13.))
+                                .flex_none()
+                                .text_color(if enabled { accent } else { text_2 }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .text_color(if enabled { text_1 } else { text_2 })
+                                .truncate()
+                                .child(name),
+                        ),
+                );
+            }
+            list_zone = list_zone.child(tracks_card);
+        }
+
         if !has_captions {
             let mut empty_card = div()
                 .flex()
@@ -2603,41 +2928,75 @@ impl EditorWindow {
             );
         } else {
             let can_generate = has_captions && self.busy_reason().is_none();
-            let primary_label = if has_active {
-                tr::editor::ai_voice::apply_update()
+            let has_matching_track = find_matching_ai_voice_index(
+                &self.project,
+                &state.provider_id,
+                &state.selected_speaker,
+            )
+            .is_some();
+            let action_row = if has_matching_track {
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        ui::EditorButton::plain(&theme, "ai-voice-update-current")
+                            .filled(&theme)
+                            .grow()
+                            .height(px(36.))
+                            .left_icon("icons/refresh-cw.svg")
+                            .icon_size(px(13.))
+                            .label(tr::editor::ai_voice::apply_update())
+                            .disabled(!can_generate)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_ai_voice_synthesis(
+                                    ApplyMode::UpdateCurrentTrack,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        ui::EditorButton::plain(&theme, "ai-voice-apply-new")
+                            .outlined(&theme)
+                            .grow()
+                            .height(px(36.))
+                            .left_icon("icons/plus.svg")
+                            .icon_size(px(13.))
+                            .label(tr::editor::ai_voice::apply_new_track())
+                            .disabled(!can_generate)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_ai_voice_synthesis(ApplyMode::NewTrack, window, cx);
+                            })),
+                    )
             } else {
-                tr::editor::ai_voice::apply_replace()
-            };
-            let mut action_row = div().flex().gap(px(8.)).child(
-                ui::EditorButton::plain(&theme, "ai-voice-apply")
-                    .filled(&theme)
-                    .grow()
-                    .height(px(36.))
-                    .left_icon(if has_active {
-                        "icons/refresh-cw.svg"
-                    } else {
-                        "icons/volume-2.svg"
-                    })
-                    .icon_size(px(14.))
-                    .label(primary_label)
-                    .disabled(!can_generate)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.start_ai_voice_synthesis(window, cx);
-                    })),
-            );
-            if has_active {
-                action_row = action_row.child(
-                    ui::EditorButton::plain(&theme, "ai-voice-restore")
-                        .outlined(&theme)
+                let mut row = div().flex().gap(px(8.)).child(
+                    ui::EditorButton::plain(&theme, "ai-voice-apply")
+                        .filled(&theme)
+                        .grow()
                         .height(px(36.))
-                        .left_icon("icons/rotate-ccw.svg")
-                        .icon_size(px(13.))
-                        .label(tr::editor::ai_voice::restore_original())
+                        .left_icon("icons/volume-2.svg")
+                        .icon_size(px(14.))
+                        .label(tr::editor::ai_voice::apply_replace())
+                        .disabled(!can_generate)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.restore_original_voice(window, cx);
+                            this.start_ai_voice_synthesis(ApplyMode::NewTrack, window, cx);
                         })),
                 );
-            }
+                if has_active {
+                    row = row.child(
+                        ui::EditorButton::plain(&theme, "ai-voice-restore")
+                            .outlined(&theme)
+                            .height(px(36.))
+                            .left_icon("icons/rotate-ccw.svg")
+                            .icon_size(px(13.))
+                            .label(tr::editor::ai_voice::restore_original())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.restore_original_voice(window, cx);
+                            })),
+                    );
+                }
+                row
+            };
             footer_zone = footer_zone.child(action_row);
         }
 
@@ -3006,7 +3365,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_and_restore_preserve_original_mic_volume_and_other_audio_tracks() {
+    fn new_track_mutes_previous_ai_track_and_update_current_edits_in_place() {
         let mut project = ProjectConfiguration {
             timeline: Some(
                 serde_json::from_value(serde_json::json!({
@@ -3027,11 +3386,14 @@ mod tests {
         project.audio.mic_volume_db = -2.5;
         project.audio.system_volume_db = -4.0;
 
-        let lane_1 = apply_ai_voice_to_project(
+        let doubao_tag = voice_path_tag("doubao", speech::VOICE);
+        let mimo_tag = voice_path_tag("mimo", "冰糖");
+
+        let (lane_1, updated_1) = apply_ai_voice_to_project(
             &mut project,
             ApplyAiVoice {
-                relative_path: "content/ai-voice/ai-voice-1.wav".into(),
-                track_name: "AI Voice · Vivi 2.0".into(),
+                relative_path: format!("content/ai-voice/ai-voice-{doubao_tag}-1.wav"),
+                track_name: "AI 配音 · 豆包语音 · Vivi 2.0".into(),
                 start: 1.0,
                 duration: 5.0,
                 initial_gain_db: 3.0,
@@ -3041,10 +3403,12 @@ mod tests {
                 signature: "sig-1".into(),
                 mute_original_mic: true,
                 has_microphone: true,
+                mode: ApplyMode::NewTrack,
             },
         )
         .unwrap();
         assert_eq!(lane_1, 1);
+        assert!(!updated_1);
         assert_eq!(project.audio.mic_volume_db, MIC_MUTE_DB);
         assert_eq!(project.audio.replaced_mic_volume_db, Some(-2.5));
         assert_eq!(project.audio.ai_voice_provider.as_deref(), Some("doubao"));
@@ -3052,11 +3416,11 @@ mod tests {
         assert!(!project.audio.mute);
         assert_eq!(project.timeline.as_ref().unwrap().audio_segments.len(), 2);
 
-        let lane_2 = apply_ai_voice_to_project(
+        let (lane_2, updated_2) = apply_ai_voice_to_project(
             &mut project,
             ApplyAiVoice {
-                relative_path: "content/ai-voice/ai-voice-2.wav".into(),
-                track_name: "AI Voice · 冰糖".into(),
+                relative_path: format!("content/ai-voice/ai-voice-{mimo_tag}-2.wav"),
+                track_name: "AI 配音 · 小米 MiMo · 冰糖".into(),
                 start: 1.0,
                 duration: 5.5,
                 initial_gain_db: 1.0,
@@ -3066,24 +3430,106 @@ mod tests {
                 signature: "sig-2".into(),
                 mute_original_mic: true,
                 has_microphone: true,
+                mode: ApplyMode::NewTrack,
             },
         )
         .unwrap();
-        assert_eq!(lane_2, 1);
-        assert_eq!(project.audio.ai_voice_provider.as_deref(), Some("mimo"));
-        assert_eq!(project.audio.replaced_mic_volume_db, Some(-2.5));
-        assert_eq!(project.timeline.as_ref().unwrap().audio_segments.len(), 2);
+        assert_eq!(lane_2, 2);
+        assert!(!updated_2);
+        let segs = &project.timeline.as_ref().unwrap().audio_segments;
+        assert_eq!(segs.len(), 3);
+        let bgm = segs
+            .iter()
+            .find(|s| s.path == "assets/audio/bgm.mp3")
+            .unwrap();
+        assert!(bgm.enabled);
+        let first_ai = segs.iter().find(|s| s.path.contains(&doubao_tag)).unwrap();
+        assert_eq!(first_ai.track, 1);
+        assert!(!first_ai.enabled);
+        let second_ai = segs.iter().find(|s| s.path.contains(&mimo_tag)).unwrap();
+        assert_eq!(second_ai.track, 2);
+        assert!(second_ai.enabled);
+
+        let (lane_3, updated_3) = apply_ai_voice_to_project(
+            &mut project,
+            ApplyAiVoice {
+                relative_path: format!("content/ai-voice/ai-voice-{doubao_tag}-3.wav"),
+                track_name: "AI 配音 · 豆包语音 · Vivi 2.0".into(),
+                start: 1.0,
+                duration: 5.2,
+                initial_gain_db: 0.0,
+                next_lane: 3,
+                provider_id: "doubao".into(),
+                speaker: speech::VOICE.into(),
+                signature: "sig-3".into(),
+                mute_original_mic: true,
+                has_microphone: true,
+                mode: ApplyMode::UpdateCurrentTrack,
+            },
+        )
+        .unwrap();
+        assert_eq!(lane_3, 1);
+        assert!(updated_3);
+        let segs = &project.timeline.as_ref().unwrap().audio_segments;
+        assert_eq!(segs.len(), 3);
+        let first_ai = segs.iter().find(|s| s.path.contains(&doubao_tag)).unwrap();
+        assert!(first_ai.enabled);
+        assert_eq!(first_ai.volume_db, 3.0);
+        let second_ai = segs.iter().find(|s| s.path.contains(&mimo_tag)).unwrap();
+        assert!(!second_ai.enabled);
 
         assert!(restore_original_voice_in_project(&mut project));
         assert_eq!(project.audio.mic_volume_db, -2.5);
         assert_eq!(project.audio.replaced_mic_volume_db, None);
-        assert_eq!(project.audio.ai_voice_provider, None);
-        assert_eq!(project.audio.ai_voice_speaker, None);
         assert_eq!(project.audio.ai_voice_signature, None);
-        let remaining = &project.timeline.as_ref().unwrap().audio_segments;
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].path, "assets/audio/bgm.mp3");
+        let mimo_idx = {
+            let segs = &project.timeline.as_ref().unwrap().audio_segments;
+            assert_eq!(segs.len(), 3);
+            assert!(
+                segs.iter()
+                    .find(|s| s.path == "assets/audio/bgm.mp3")
+                    .unwrap()
+                    .enabled
+            );
+            assert!(
+                segs.iter()
+                    .filter(|s| is_ai_voice_path(&s.path))
+                    .all(|s| !s.enabled)
+            );
+            segs.iter()
+                .position(|s| s.path.contains(&mimo_tag))
+                .unwrap()
+        };
+        assert!(!project_has_ai_voice(&project));
+        assert!(project_has_any_ai_voice(&project));
         assert!(!restore_original_voice_in_project(&mut project));
+
+        let (solo_lane, solo_enabled) =
+            toggle_ai_voice_track_in_project(&mut project, mimo_idx, true, true).unwrap();
+        assert_eq!(solo_lane, 2);
+        assert!(solo_enabled);
+        assert_eq!(project.audio.mic_volume_db, MIC_MUTE_DB);
+        assert!(project_has_ai_voice(&project));
+        let segs = &project.timeline.as_ref().unwrap().audio_segments;
+        assert!(
+            segs.iter()
+                .find(|s| s.path.contains(&mimo_tag))
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            !segs
+                .iter()
+                .find(|s| s.path.contains(&doubao_tag))
+                .unwrap()
+                .enabled
+        );
+
+        let (_, muted_again) =
+            toggle_ai_voice_track_in_project(&mut project, mimo_idx, true, true).unwrap();
+        assert!(!muted_again);
+        assert_eq!(project.audio.mic_volume_db, -2.5);
+        assert!(!project_has_ai_voice(&project));
     }
 
     #[test]
@@ -3100,12 +3546,13 @@ mod tests {
             ..Default::default()
         };
         project.audio.mic_volume_db = -2.5;
+        let doubao_tag = voice_path_tag("doubao", speech::VOICE);
 
         assert!(
             apply_ai_voice_to_project(
                 &mut project,
                 ApplyAiVoice {
-                    relative_path: "content/ai-voice/ai-voice-1.wav".into(),
+                    relative_path: format!("content/ai-voice/ai-voice-{doubao_tag}-1.wav"),
                     track_name: "AI Voice · Vivi 2.0".into(),
                     start: 1.0,
                     duration: 4.0,
@@ -3116,6 +3563,7 @@ mod tests {
                     signature: "sig-1".into(),
                     mute_original_mic: true,
                     has_microphone: true,
+                    mode: ApplyMode::NewTrack,
                 },
             )
             .is_some()
@@ -3127,7 +3575,7 @@ mod tests {
             apply_ai_voice_to_project(
                 &mut project,
                 ApplyAiVoice {
-                    relative_path: "content/ai-voice/ai-voice-2.wav".into(),
+                    relative_path: format!("content/ai-voice/ai-voice-{doubao_tag}-2.wav"),
                     track_name: "AI Voice · Vivi 2.0".into(),
                     start: 1.0,
                     duration: 4.0,
@@ -3138,6 +3586,7 @@ mod tests {
                     signature: "sig-2".into(),
                     mute_original_mic: false,
                     has_microphone: true,
+                    mode: ApplyMode::UpdateCurrentTrack,
                 },
             )
             .is_some()
