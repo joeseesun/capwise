@@ -819,37 +819,18 @@ impl EditorWindow {
     }
 
     fn normalize_export_fps(&self, ui: &mut ExportUi) {
-        let allowed = self.export_fps_options(ui);
-        if !allowed.contains(&ui.fps) {
-            ui.fps = if ui.format == ExportFormatKind::Gif {
-                15
-            } else {
-                30
-            };
-        }
+        ui.fps = normalized_export_fps(ui.format, ui.cursor_only, ui.fps);
     }
 
     fn normalize_loaded_export_fps(&mut self) {
         let Some(ui) = self.export.as_mut() else {
             return;
         };
-        let gif = ui.format == ExportFormatKind::Gif;
-        let allowed = if gif && !ui.cursor_only {
-            &[10, 15, 20, 25, 30][..]
-        } else {
-            &[15, 30, 60][..]
-        };
-        if !allowed.contains(&ui.fps) {
-            ui.fps = if gif { 15 } else { 30 };
-        }
+        ui.fps = normalized_export_fps(ui.format, ui.cursor_only, ui.fps);
     }
 
     fn export_fps_options(&self, ui: &ExportUi) -> &'static [u32] {
-        if ui.format == ExportFormatKind::Gif && !ui.cursor_only {
-            &[10, 15, 20, 25, 30]
-        } else {
-            &[15, 30, 60]
-        }
+        allowed_export_fps(ui.format, ui.cursor_only)
     }
 
     fn export_resolutions(&self, ui: &ExportUi) -> Vec<ExportResolution> {
@@ -3714,6 +3695,27 @@ fn matches_compression(current: ExportCompression, expected: ExportCompression) 
     std::mem::discriminant(&current) == std::mem::discriminant(&expected)
 }
 
+const STANDARD_EXPORT_FPS: &[u32] = &[15, 24, 25, 30, 60];
+const GIF_EXPORT_FPS: &[u32] = &[10, 15, 20, 25, 30];
+
+fn allowed_export_fps(format: ExportFormatKind, cursor_only: bool) -> &'static [u32] {
+    if format == ExportFormatKind::Gif && !cursor_only {
+        GIF_EXPORT_FPS
+    } else {
+        STANDARD_EXPORT_FPS
+    }
+}
+
+fn normalized_export_fps(format: ExportFormatKind, cursor_only: bool, fps: u32) -> u32 {
+    if allowed_export_fps(format, cursor_only).contains(&fps) {
+        fps
+    } else if format == ExportFormatKind::Gif {
+        15
+    } else {
+        30
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_export(
     project_path: PathBuf,
@@ -3874,6 +3876,64 @@ mod tests {
         assert_eq!(format_estimate_range([7200.0, 7200.0], true), "~2 hr");
     }
 
+    #[test]
+    fn mp4_export_keeps_24_and_25_fps_and_still_defaults_to_30() {
+        use super::{ExportFormatKind, allowed_export_fps, normalized_export_fps};
+
+        let stored = clipboard_export();
+        assert_eq!(stored.fps, 30);
+        assert_eq!(
+            allowed_export_fps(ExportFormatKind::Mp4, false),
+            &[15, 24, 25, 30, 60]
+        );
+        assert_eq!(
+            allowed_export_fps(ExportFormatKind::Gif, false),
+            &[10, 15, 20, 25, 30]
+        );
+        assert_eq!(
+            allowed_export_fps(ExportFormatKind::Mp4, true),
+            &[15, 24, 25, 30, 60]
+        );
+
+        for fps in [15, 24, 25, 30, 60] {
+            let mut ui = clipboard_export();
+            ui.fps = fps;
+            assert_eq!(
+                normalized_export_fps(ui.format, ui.cursor_only, ui.fps),
+                fps
+            );
+            assert_eq!(ui.estimate_settings().fps(), fps);
+            let mut prefs = export_prefs();
+            prefs.fps = fps;
+            let loaded = ExportUi::from_preferences(prefs);
+            assert_eq!(loaded.fps, fps);
+            assert_eq!(
+                normalized_export_fps(loaded.format, loaded.cursor_only, loaded.fps),
+                fps
+            );
+        }
+
+        assert_eq!(normalized_export_fps(ExportFormatKind::Mp4, false, 12), 30);
+        assert_eq!(normalized_export_fps(ExportFormatKind::Gif, false, 24), 15);
+        assert_eq!(normalized_export_fps(ExportFormatKind::Gif, false, 25), 25);
+        assert_eq!(normalized_export_fps(ExportFormatKind::Gif, true, 24), 24);
+        assert_eq!(normalized_export_fps(ExportFormatKind::Gif, true, 12), 15);
+
+        let mut fps = normalized_export_fps(ExportFormatKind::Mp4, false, 24);
+        assert_eq!(fps, 24);
+        fps = normalized_export_fps(ExportFormatKind::Gif, false, fps);
+        assert_eq!(fps, 15);
+        fps = normalized_export_fps(ExportFormatKind::Mp4, false, fps);
+        assert_eq!(fps, 15);
+
+        fps = normalized_export_fps(ExportFormatKind::Mp4, false, 25);
+        fps = normalized_export_fps(ExportFormatKind::Gif, false, fps);
+        assert_eq!(fps, 25);
+        fps = normalized_export_fps(ExportFormatKind::Mp4, false, 60);
+        assert_eq!(normalized_export_fps(ExportFormatKind::Gif, false, fps), 15);
+        assert_eq!(normalized_export_fps(ExportFormatKind::Mp4, false, 10), 30);
+    }
+
     use super::{
         ExportDestination, ExportPhase, ExportUi, cancel_matching_export, export_file_name,
     };
@@ -3885,7 +3945,11 @@ mod tests {
     };
 
     fn clipboard_export() -> ExportUi {
-        ExportUi::from_preferences(ExportPrefs {
+        ExportUi::from_preferences(export_prefs())
+    }
+
+    fn export_prefs() -> ExportPrefs {
+        ExportPrefs {
             format: "Mp4".into(),
             fps: 30,
             export_to: "clipboard".into(),
@@ -3898,7 +3962,7 @@ mod tests {
             advanced_open: false,
             organization_id: None,
             turbo: false,
-        })
+        }
     }
 
     fn caption_export_project(text: &str) -> cap_project::ProjectConfiguration {
