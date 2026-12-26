@@ -22,6 +22,7 @@ pub mod local_captions;
 pub mod log_upload;
 #[cfg(target_os = "macos")]
 pub mod macos_qos;
+pub mod native_quit;
 pub mod operation_diagnostics;
 pub mod process;
 #[cfg(feature = "speech")]
