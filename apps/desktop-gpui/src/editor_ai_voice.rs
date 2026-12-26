@@ -1,3 +1,8 @@
+//! [INPUT]: 字幕时间轴、配音设置与豆包语音合成结果。
+//! [OUTPUT]: 生成对齐字幕的音轨，支持试听和恢复原声。
+//! [POS]: 编辑器通过工程编辑事务写入音轨和麦克风音量。
+//! [PROTOCOL]: Update this header on change, then check AGENTS.md
+
 use std::{
     collections::HashMap,
     f32::consts::PI,
