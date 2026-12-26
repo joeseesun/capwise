@@ -1,4 +1,9 @@
-use gpui::{AnyElement, AppContext as _, Context, IntoElement, ParentElement, Styled, div, px};
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{
+    AnyElement, AppContext as _, Context, Hsla, IntoElement, ParentElement, Pixels, Styled, div,
+    px,
+};
 
 use crate::{
     app_windows,
@@ -16,14 +21,37 @@ const AUTO_START: &str = "startWithRecording";
 const NARRATION_SPEED: &str = "narrationSpeed";
 const SPEEDS: &[u32] = &[60, 90, 120, 150, 180, 210, 240, 270, 300, 350];
 
-#[derive(Default)]
+/// One step of the opacity slider, in percent.
+const OPACITY_STEP: f32 = 1.;
+
 pub(crate) struct TeleprompterSettings {
     models: Vec<ContentModel>,
     save_failed: bool,
+    /// The opacity slider's track rect, captured during prepaint: the row
+    /// sits in a resizable pane, so the width is not known at build time.
+    opacity_track: ui::SliderTrack,
+    /// Set while the pointer is held, so a drag that leaves the track keeps
+    /// updating through the window-wide drag layer.
+    opacity_dragging: bool,
     #[cfg(target_os = "macos")]
     reading: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     #[cfg(target_os = "macos")]
     read_failed: bool,
+}
+
+impl Default for TeleprompterSettings {
+    fn default() -> Self {
+        Self {
+            models: Vec::new(),
+            save_failed: false,
+            opacity_track: Rc::new(Cell::new(None)),
+            opacity_dragging: false,
+            #[cfg(target_os = "macos")]
+            reading: None,
+            #[cfg(target_os = "macos")]
+            read_failed: false,
+        }
+    }
 }
 
 impl TeleprompterSettings {
@@ -84,6 +112,10 @@ pub(crate) fn auto_start() -> bool {
     preference(AUTO_START)
         .and_then(|value| value.as_bool())
         .unwrap_or(true)
+}
+
+fn window_opacity() -> u32 {
+    TeleprompterState::load().window_opacity_percent
 }
 
 fn narration_speed() -> u32 {
@@ -258,6 +290,12 @@ impl SettingsWindow {
             rows.push(self.setting_row(copy::mode(), Some(copy::mode_help()), mode));
         }
         rows.push(self.setting_row(copy::speed(), Some(copy::speed_help()), speed_control));
+        let opacity = window_opacity();
+        rows.push(self.setting_row(
+            copy::opacity(),
+            Some(copy::opacity_help()),
+            self.render_prompter_opacity(opacity, cx).into_any_element(),
+        ));
         let auto_start = self
             .toggle(
                 "prompter-auto-start",
@@ -306,6 +344,99 @@ impl SettingsWindow {
             );
         }
         sections
+    }
+
+    /// The window opacity, as a percent next to a slider. Each step is saved
+    /// and applied to the open teleprompter straight away.
+    fn render_prompter_opacity(&self, opacity: u32, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = self.theme;
+        let (minimum, maximum) = (
+            store::TELEPROMPTER_OPACITY_MIN as f32,
+            store::TELEPROMPTER_OPACITY_MAX as f32,
+        );
+        let fraction = ((opacity as f32 - minimum) / (maximum - minimum)).clamp(0., 1.);
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                ui::Slider::new(
+                    "prompter-opacity",
+                    fraction,
+                    self.teleprompter.opacity_track.clone(),
+                )
+                .row_width(px(148.))
+                .track(px(5.), theme.settings_fill())
+                .fill(Hsla::from(theme.blue_9))
+                .thumb(
+                    px(16.),
+                    if theme.is_dark() {
+                        Hsla::from(theme.gray_12)
+                    } else {
+                        Hsla::from(theme.gray_1)
+                    },
+                    Some(theme.settings_border()),
+                )
+                .thumb_top(px(-6.))
+                .on_drag_start(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.teleprompter.opacity_dragging = true;
+                    this.set_prompter_opacity_from(event.position, cx);
+                })),
+            )
+            .child(
+                div()
+                    .min_w(px(36.))
+                    .text_size(px(12.))
+                    .child(copy::opacity_value(opacity as usize)),
+            )
+    }
+
+    /// The drag layer for the opacity slider, painted last so a drag that
+    /// leaves the track keeps tracking. `None` while nothing is being dragged.
+    pub(crate) fn render_prompter_opacity_drag(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.teleprompter.opacity_dragging {
+            return None;
+        }
+        Some(
+            ui::Slider::drag_layer(
+                "prompter-opacity-drag",
+                cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
+                    this.set_prompter_opacity_from(event.position, cx);
+                }),
+                cx.listener(|this, _, _, cx| {
+                    this.teleprompter.opacity_dragging = false;
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        )
+    }
+
+    fn set_prompter_opacity_from(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(value) = ui::slider_value_at(
+            &self.teleprompter.opacity_track,
+            position,
+            store::TELEPROMPTER_OPACITY_MIN as f32,
+            store::TELEPROMPTER_OPACITY_MAX as f32,
+            OPACITY_STEP,
+        ) else {
+            return;
+        };
+        let opacity = value.round() as u32;
+        if window_opacity() == opacity {
+            return;
+        }
+        if self.save_prompter_option(
+            TeleprompterState::WINDOW_OPACITY_PERCENT,
+            opacity.into(),
+            cx,
+        ) {
+            cx.defer(move |cx| app_windows::apply_teleprompter_opacity(opacity, cx));
+        }
     }
 
     #[cfg(target_os = "macos")]

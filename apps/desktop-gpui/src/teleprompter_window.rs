@@ -616,9 +616,11 @@ impl TeleprompterWindow {
         }
     }
 
-    /// Always opaque: a see-through teleprompter is one you cannot read.
+    /// `windowOpacityPercent / 100`. The range is the slider's, which is
+    /// the same clamp `platform::set_window_alpha` applies: 45% is the floor
+    /// because below it the script stops being readable.
     pub fn window_alpha(&self) -> f64 {
-        1.
+        f64::from(self.state.window_opacity_percent) / 100.
     }
 
     fn sync_appearance(&mut self, window: &Window, cx: &gpui::App) {
@@ -703,6 +705,20 @@ impl TeleprompterWindow {
             });
         }
         cx.notify();
+    }
+
+    /// The settings slider moved. The native window alpha is applied by the
+    /// caller, which holds no gpui borrow; this only keeps the stored state
+    /// the window paints from in step.
+    pub(crate) fn apply_window_opacity(&mut self, opacity: u32) {
+        let opacity = opacity.clamp(
+            store::TELEPROMPTER_OPACITY_MIN,
+            store::TELEPROMPTER_OPACITY_MAX,
+        );
+        self.state.window_opacity_percent = opacity;
+        let mut save = self.save.borrow_mut();
+        save.state.window_opacity_percent = opacity;
+        save.keys.remove(TeleprompterState::WINDOW_OPACITY_PERCENT);
     }
 
     pub(crate) fn apply_default_speed(&mut self, speed: u32) {
