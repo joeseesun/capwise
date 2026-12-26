@@ -2936,7 +2936,8 @@ impl EditorWindow {
             && !cover_open
             && selection.is_none()
             && self.sidebar.style_target.is_none()
-            && self.audio_picker.is_none();
+            && self.audio_picker.is_none()
+            && !self.sidebar.ai_voice.open;
         let items = SidebarTab::ALL
             .into_iter()
             .map(|tab| {
@@ -2945,7 +2946,7 @@ impl EditorWindow {
                     SidebarTab::Cursor => !summary.is_some_and(|summary| summary.has_cursor_data),
                     _ => false,
                 };
-                let picking_audio = self.audio_picker.is_some();
+                let picking_audio = self.audio_picker.is_some() || self.sidebar.ai_voice.open;
                 let context = (picking_audio && tab == SidebarTab::Audio)
                     || selection.as_ref().is_some_and(|selection| {
                         matches!(
@@ -3014,6 +3015,7 @@ impl EditorWindow {
                         (empty_title_card.is_none()
                             && selected_tab != SidebarTab::Assistant
                             && self.audio_picker.is_none()
+                            && !self.sidebar.ai_voice.open
                             && (selected_tab == SidebarTab::Audio && selection.is_none()
                                 || selection
                                     .as_ref()
@@ -3041,6 +3043,8 @@ impl EditorWindow {
                         self.render_style_group(index, group, cx)
                     } else if self.audio_picker.is_some() {
                         self.render_audio_library(cx)
+                    } else if self.sidebar.ai_voice.open {
+                        self.render_ai_voice_workspace(cx)
                     } else {
                         match selection {
                             Some(selection) if selection.track == TrackKind::Caption => {

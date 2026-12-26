@@ -1,11 +1,5 @@
-//! [INPUT]: 字幕时间轴、配音设置与豆包语音合成结果。
-//! [OUTPUT]: 生成对齐字幕的音轨，支持试听和恢复原声。
-//! [POS]: 编辑器通过工程编辑事务写入音轨和麦克风音量。
-//! [PROTOCOL]: Update this header on change, then check AGENTS.md
-
 use std::{
     collections::HashMap,
-    f32::consts::PI,
     io::{Cursor, Write},
     path::{Path, PathBuf},
     sync::{
@@ -19,7 +13,7 @@ use cap_project::{
     AudioTrackSegment, CaptionSettings, CaptionTrackSegment, ProjectConfiguration,
     TimelineConfiguration,
 };
-use cap_utils::speech::{self, SynthesisOptions, VoiceGender, VoiceLanguage, VoicePreset};
+use cap_utils::speech::{self, VoiceGender, VoiceLanguage};
 use futures_util::{StreamExt, stream::FuturesUnordered};
 use gpui::{
     AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _, IntoElement as _,
@@ -29,22 +23,26 @@ use gpui::{
 use sha2::{Digest, Sha256};
 
 use crate::{
-    ai_store::{self, Kind},
+    ai_store::{self, Endpoint, Kind},
     editor_sidebar::SidebarTab,
     editor_timeline::TrackKind,
     editor_window::EditorWindow,
     editor_workbench::workbench_time,
     i18n::tr,
-    store, transcription, ui,
+    store, transcription,
+    tts_providers::{self, KeySource, TtsConfig, TtsVoice},
+    ui,
 };
 
 pub(crate) const AI_VOICE_PATH_PREFIX: &str = "content/ai-voice/";
 const CACHE_DIR_NAME: &str = ".cache";
-const MAX_GROUP_CHARS: usize = 260;
+const MAX_ORPHAN_CJK_CHARS: usize = 4;
+const MAX_ORPHAN_WORDS: usize = 1;
+const MAX_MERGE_GROUP_CHARS: usize = 28;
+const MAX_MERGE_DURATION_SECS: f64 = 4.0;
+const MAX_MERGE_GAP_SECS: f64 = 0.06;
 const MAX_UTTERANCE_CHARS: usize = 850;
-const MAX_MERGE_GAP_SECS: f64 = 0.42;
-const SENTENCE_STOP_MERGE_GAP_SECS: f64 = 0.14;
-const PUNCT_JOIN_GAP_SECS: f64 = 0.18;
+const PUNCT_JOIN_GAP_SECS: f64 = 0.04;
 const INTER_UTTERANCE_GAP_SECS: f64 = 0.02;
 const AUTO_FIT_GUARD_SECS: f64 = 0.04;
 const MIN_SLOT_BUDGET_SECS: f64 = 0.12;
@@ -52,11 +50,8 @@ const MAX_AUTO_FIT_SPEED: f64 = 1.48;
 const TARGET_RMS_DB: f32 = -19.0;
 const PEAK_CEILING_DB: f32 = -2.5;
 const MAX_AUTO_GAIN_DB: f32 = 10.0;
-const SYNTHESIS_CONCURRENCY: usize = 3;
+const SYNTHESIS_CONCURRENCY: usize = 4;
 const MAX_PCM_BYTES: usize = speech::SAMPLE_RATE as usize * 2 * 600;
-const WSOLA_WINDOW: usize = 720;
-const WSOLA_HOP: usize = 360;
-const WSOLA_SEARCH: isize = 192;
 const EDGE_FADE_SAMPLES: usize = 144;
 const MIC_MUTE_DB: f32 = -30.0;
 
@@ -72,7 +67,7 @@ pub(crate) fn is_ai_voice_path(path: &str) -> bool {
     path.starts_with(AI_VOICE_PATH_PREFIX)
 }
 
-pub(crate) fn project_has_ai_voice(project: &ProjectConfiguration) -> bool {
+pub(crate) fn project_has_any_ai_voice(project: &ProjectConfiguration) -> bool {
     project.timeline.as_ref().is_some_and(|timeline| {
         timeline
             .audio_segments
@@ -81,11 +76,88 @@ pub(crate) fn project_has_ai_voice(project: &ProjectConfiguration) -> bool {
     })
 }
 
+pub(crate) fn project_has_ai_voice(project: &ProjectConfiguration) -> bool {
+    project.timeline.as_ref().is_some_and(|timeline| {
+        timeline
+            .audio_segments
+            .iter()
+            .any(|segment| segment.enabled && is_ai_voice_path(&segment.path))
+    })
+}
+
+fn voice_path_tag(provider_id: &str, speaker: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(provider_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(speaker.as_bytes());
+    let hex = format!("{:x}", hasher.finalize());
+    hex[..12].to_string()
+}
+
+fn segment_matches_voice(
+    segment: &AudioTrackSegment,
+    project: &ProjectConfiguration,
+    provider_id: &str,
+    speaker: &str,
+) -> bool {
+    if !is_ai_voice_path(&segment.path) {
+        return false;
+    }
+    let filename = segment
+        .path
+        .strip_prefix(AI_VOICE_PATH_PREFIX)
+        .unwrap_or(&segment.path);
+    let tagged_prefix = format!("ai-voice-{}-", voice_path_tag(provider_id, speaker));
+    if filename.starts_with(&tagged_prefix) {
+        return true;
+    }
+    let is_legacy_untagged = filename
+        .strip_prefix("ai-voice-")
+        .and_then(|rest| rest.strip_suffix(".wav"))
+        .is_some_and(|stem| uuid::Uuid::parse_str(stem).is_ok());
+    if is_legacy_untagged {
+        return project
+            .audio
+            .ai_voice_provider
+            .as_deref()
+            .unwrap_or("doubao")
+            == provider_id
+            && project.audio.ai_voice_speaker.as_deref() == Some(speaker);
+    }
+    false
+}
+
+fn find_matching_ai_voice_index(
+    project: &ProjectConfiguration,
+    provider_id: &str,
+    speaker: &str,
+) -> Option<usize> {
+    let segments = &project.timeline.as_ref()?.audio_segments;
+    segments
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, seg)| seg.enabled && segment_matches_voice(seg, project, provider_id, speaker))
+        .or_else(|| {
+            segments
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, seg)| segment_matches_voice(seg, project, provider_id, speaker))
+        })
+        .map(|(idx, _)| idx)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ApplyMode {
+    NewTrack,
+    UpdateCurrentTrack,
+}
+
 struct VoiceRow<'a> {
-    resource_id: &'a str,
     speaker_id: &'a str,
     name: &'a str,
-    tag: &'static str,
+    tag: String,
     selected: bool,
     synthesizing: bool,
 }
@@ -124,6 +196,7 @@ struct AssembledAiVoice {
 }
 
 struct AuditionHandle {
+    provider_id: String,
     speaker: String,
     loading: bool,
     cancel: Arc<AtomicBool>,
@@ -151,16 +224,24 @@ impl Drop for SynthesisState {
 
 pub(crate) struct AiVoiceUi {
     pub(crate) open: bool,
-    filter: VoiceFilter,
+    provider_id: String,
+    base_url: String,
+    model: String,
     selected_speaker: String,
-    resource_id: String,
-    custom_voice: Option<(String, String)>,
+    provider_menu_open: bool,
+    key_editor_open: bool,
+    custom_voice_open: bool,
+    filter: VoiceFilter,
     speech_rate: i32,
     auto_fit: bool,
     mute_original_mic: bool,
     use_translated: bool,
     credential: CredentialState,
+    key_source: Option<KeySource>,
     key_input: Option<Entity<ui::TextInputState>>,
+    base_url_input: Option<Entity<ui::TextInputState>>,
+    model_input: Option<Entity<ui::TextInputState>>,
+    custom_voice_input: Option<Entity<ui::TextInputState>>,
     saving_key: bool,
     key_notice: Option<Result<&'static str, String>>,
     audition: Option<AuditionHandle>,
@@ -172,34 +253,32 @@ pub(crate) struct AiVoiceUi {
     polling_transcript: bool,
 }
 
-fn custom_from_settings(saved: &speech::Settings) -> Option<(String, String)> {
-    (speech::voice_preset(&saved.speaker).is_none() || saved.resource_id != speech::MODEL)
-        .then(|| (saved.resource_id.clone(), saved.speaker.clone()))
-}
-
-fn credential_is_ready(state: &AiVoiceUi) -> bool {
-    state.credential == CredentialState::Ready
-        || ai_store::key_available_cached(Kind::Tts, "doubao") == Some(true)
-        || (ai_store::key_available_cached(Kind::Asr, "doubao") == Some(true)
-            && speech::can_reuse_recognition_key(&store::store_section(speech::SETTINGS_SECTION)))
-}
-
 impl Default for AiVoiceUi {
     fn default() -> Self {
-        let saved = load_saved_speech_settings();
-        let custom_voice = custom_from_settings(&saved);
+        let active_id = tts_providers::active_provider_id();
+        let config = tts_providers::provider_config(active_id);
+        let custom_voice_open =
+            config.provider_id == "custom" || config.spec().voice(&config.speaker).is_none();
         Self {
             open: false,
+            provider_id: config.provider_id,
+            base_url: config.base_url,
+            model: config.model,
+            selected_speaker: config.speaker,
+            provider_menu_open: false,
+            key_editor_open: false,
+            custom_voice_open,
             filter: VoiceFilter::All,
-            selected_speaker: saved.speaker,
-            resource_id: saved.resource_id,
-            custom_voice,
             speech_rate: 0,
             auto_fit: true,
             mute_original_mic: true,
             use_translated: false,
             credential: CredentialState::Unknown,
+            key_source: None,
             key_input: None,
+            base_url_input: None,
+            model_input: None,
+            custom_voice_input: None,
             saving_key: false,
             key_notice: None,
             audition: None,
@@ -222,50 +301,66 @@ impl AiVoiceUi {
         self.audition = None;
     }
 
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+        self.provider_menu_open = false;
+        self.stop_audition();
+    }
+
     fn cancel_synthesis(&mut self) {
         if let Some(state) = self.synthesis.take() {
             state.cancel.store(true, Ordering::Relaxed);
         }
     }
 
-    fn settings(&self) -> speech::Settings {
-        speech::Settings {
-            resource_id: self.resource_id.clone(),
+    fn config(&self) -> TtsConfig {
+        TtsConfig {
+            provider_id: self.provider_id.clone(),
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
             speaker: self.selected_speaker.clone(),
         }
     }
 
+    fn is_ready(&self) -> bool {
+        self.credential == CredentialState::Ready
+            || tts_providers::cached_key_source(&self.provider_id, &self.base_url).is_some()
+    }
+
+    fn apply_provider_config(&mut self, config: TtsConfig) {
+        self.custom_voice_open =
+            config.provider_id == "custom" || config.spec().voice(&config.speaker).is_none();
+        self.provider_id = config.provider_id;
+        self.base_url = config.base_url;
+        self.model = config.model;
+        self.selected_speaker = config.speaker;
+        self.provider_menu_open = false;
+        self.key_notice = None;
+        self.error = None;
+        self.credential = CredentialState::Unknown;
+        self.key_source = None;
+        self.filter = VoiceFilter::All;
+    }
+
     fn sync_from_project(&mut self, project: &ProjectConfiguration) {
+        let project_provider = project
+            .audio
+            .ai_voice_provider
+            .as_deref()
+            .filter(|id| tts_providers::provider(id).is_some())
+            .unwrap_or("doubao");
+        let config = tts_providers::provider_config(project_provider);
+        self.apply_provider_config(config);
         if let Some(speaker) = project.audio.ai_voice_speaker.as_deref()
             && !speaker.trim().is_empty()
         {
             self.selected_speaker = speaker.to_string();
+            let spec =
+                tts_providers::provider(&self.provider_id).unwrap_or(&tts_providers::PROVIDERS[0]);
+            self.custom_voice_open =
+                self.provider_id == "custom" || spec.voice(&self.selected_speaker).is_none();
         }
     }
-}
-
-fn load_saved_speech_settings() -> speech::Settings {
-    store::store_section(speech::SETTINGS_SECTION)
-        .remove(speech::SETTINGS_KEY)
-        .and_then(|value| serde_json::from_value(value).ok())
-        .filter(|settings: &speech::Settings| settings.validate().is_ok())
-        .unwrap_or_default()
-}
-
-fn resolve_tts_key() -> Option<String> {
-    if let Some(key) = ai_store::key(Kind::Tts, "doubao") {
-        return Some(key);
-    }
-    if let Some(key) = std::env::var("CAPWISE_DOUBAO_TTS_API_KEY")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-    {
-        return Some(key);
-    }
-    speech::can_reuse_recognition_key(&store::store_section(speech::SETTINGS_SECTION))
-        .then(|| ai_store::key(Kind::Asr, "doubao"))
-        .flatten()
 }
 
 fn has_spoken_character(text: &str) -> bool {
@@ -281,16 +376,23 @@ fn normalize_spoken_text(raw: &str) -> String {
         .join(" ")
 }
 
-fn ends_with_sentence_stop(text: &str) -> bool {
-    text.trim_end_matches(['"', '\'', '”', '’', ')', '）', ']'])
-        .ends_with(['.', '!', '?', '。', '！', '？', '…'])
-}
-
 fn ends_with_punctuation(text: &str) -> bool {
     text.trim_end_matches(['"', '\'', '”', '’', ')', '）', ']'])
         .ends_with([
             '，', '。', '！', '？', '；', '：', '、', ',', '.', '!', '?', ';', ':', '…',
         ])
+}
+
+fn is_tiny_orphan(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || ends_with_punctuation(trimmed) {
+        return false;
+    }
+    if trimmed.chars().any(cap_project::is_unspaced_script) {
+        trimmed.chars().filter(|ch| !ch.is_whitespace()).count() <= MAX_ORPHAN_CJK_CHARS
+    } else {
+        trimmed.split_whitespace().count() <= MAX_ORPHAN_WORDS
+    }
 }
 
 fn segment_spoken_text(
@@ -406,9 +508,11 @@ pub(crate) fn plan_utterances(
         let should_merge = grouped.last().is_some_and(|current| {
             let gap = (next.start - current.slot_end).max(0.0);
             let joined_chars = current.text.chars().count() + next.text.chars().count() + 1;
-            gap < MAX_MERGE_GAP_SECS
-                && (!ends_with_sentence_stop(&current.text) || gap < SENTENCE_STOP_MERGE_GAP_SECS)
-                && joined_chars <= MAX_GROUP_CHARS
+            let joined_duration = (next.slot_end - current.start).max(0.0);
+            is_tiny_orphan(&current.text)
+                && gap < MAX_MERGE_GAP_SECS
+                && joined_chars <= MAX_MERGE_GROUP_CHARS
+                && joined_duration <= MAX_MERGE_DURATION_SECS
         });
         if should_merge && let Some(current) = grouped.last_mut() {
             let gap = (next.start - current.slot_end).max(0.0);
@@ -430,17 +534,21 @@ pub(crate) fn plan_utterances(
 }
 
 pub(crate) fn compute_signature(
-    settings: &speech::Settings,
+    config: &TtsConfig,
     speech_rate: i32,
     auto_fit: bool,
     use_translated: bool,
     utterances: &[Utterance],
 ) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"capwise-ai-voice-sig-v1\0");
-    hasher.update(settings.resource_id.as_bytes());
+    hasher.update(b"capwise-ai-voice-sig-v2\0");
+    hasher.update(config.provider_id.as_bytes());
     hasher.update(b"\0");
-    hasher.update(settings.speaker.as_bytes());
+    hasher.update(config.base_url.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(config.model.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(config.speaker.as_bytes());
     hasher.update(b"\0");
     hasher.update(speech_rate.to_le_bytes());
     hasher.update([u8::from(auto_fit), u8::from(use_translated)]);
@@ -453,33 +561,21 @@ pub(crate) fn compute_signature(
     format!("{:x}", hasher.finalize())
 }
 
-fn cache_key(settings: &speech::Settings, speech_rate: i32, text: &str) -> String {
+fn cache_key(config: &TtsConfig, speech_rate: i32, text: &str) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(b"capwise-ai-voice-v1\0");
-    hasher.update(settings.resource_id.as_bytes());
+    hasher.update(b"capwise-ai-voice-v2\0");
+    hasher.update(config.provider_id.as_bytes());
     hasher.update(b"\0");
-    hasher.update(settings.speaker.as_bytes());
+    hasher.update(config.base_url.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(config.model.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(config.speaker.as_bytes());
     hasher.update(b"\0");
     hasher.update(speech_rate.to_le_bytes());
     hasher.update(b"\0");
     hasher.update(text.as_bytes());
     format!("{:x}", hasher.finalize())
-}
-
-fn pcm_bytes_to_f32(pcm: &[u8]) -> Vec<f32> {
-    pcm.chunks_exact(2)
-        .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]) as f32 / 32_768.0)
-        .collect()
-}
-
-fn f32_to_pcm_bytes(samples: &[f32]) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(samples.len() * 2);
-    for &sample in samples {
-        let clamped = sample.clamp(-1.0, 1.0);
-        let quantized = (clamped * 32_767.0).round() as i16;
-        bytes.extend_from_slice(&quantized.to_le_bytes());
-    }
-    bytes
 }
 
 fn apply_edge_fade(samples: &mut [f32]) {
@@ -491,87 +587,6 @@ fn apply_edge_fade(samples: &mut [f32]) {
     for index in 0..fade {
         samples[len - 1 - index] *= index as f32 / fade.max(1) as f32;
     }
-}
-
-pub(crate) fn wsola_stretch_mono_24k(samples: &[f32], speed: f64) -> Vec<f32> {
-    if !speed.is_finite() || speed <= 1.01 || samples.len() < WSOLA_WINDOW * 2 {
-        return samples.to_vec();
-    }
-    let speed = speed.clamp(1.0, 1.50);
-    let target_len = ((samples.len() as f64) / speed).round() as usize;
-    if target_len < WSOLA_WINDOW {
-        return samples[..target_len.min(samples.len())].to_vec();
-    }
-
-    let hann: Vec<f32> = (0..WSOLA_WINDOW)
-        .map(|i| 0.5 * (1.0 - (2.0 * PI * i as f32 / WSOLA_WINDOW as f32).cos()))
-        .collect();
-    let max_in_pos = samples.len() - WSOLA_WINDOW;
-
-    let mut output = vec![0.0_f32; target_len];
-    let mut weight_sum = vec![0.0_f32; target_len];
-
-    for i in 0..WSOLA_WINDOW.min(target_len) {
-        let w = if i < WSOLA_HOP { 1.0 } else { hann[i] };
-        output[i] += samples[i] * w;
-        weight_sum[i] += w;
-    }
-
-    let mut prev_in_pos = 0usize;
-    let mut out_pos = WSOLA_HOP;
-
-    while out_pos < target_len {
-        let nominal = ((out_pos as f64) * speed).round() as isize;
-        let ref_pos = (prev_in_pos + WSOLA_HOP).min(max_in_pos);
-        let ref_end = (ref_pos + WSOLA_HOP).min(samples.len());
-        let ref_slice = &samples[ref_pos..ref_end];
-        let corr_len = ref_slice.len();
-
-        let search_lo = (nominal - WSOLA_SEARCH).max(0) as usize;
-        let search_hi = ((nominal + WSOLA_SEARCH).max(0) as usize).min(max_in_pos);
-
-        let mut best_pos = nominal.clamp(0, max_in_pos as isize) as usize;
-        let mut best_score = f32::NEG_INFINITY;
-
-        if corr_len > 0 {
-            let mut ref_energy = 0.0_f32;
-            for &sample in ref_slice {
-                ref_energy += sample * sample;
-            }
-            for candidate in (search_lo..=search_hi).step_by(2) {
-                let mut dot = 0.0_f32;
-                let mut cand_energy = 0.0_f32;
-                for i in 0..corr_len {
-                    let r = ref_slice[i];
-                    let c = samples[candidate + i];
-                    dot += r * c;
-                    cand_energy += c * c;
-                }
-                let denom = (ref_energy * cand_energy).sqrt();
-                let score = if denom > 1e-6 { dot / denom } else { 0.0 };
-                if score > best_score {
-                    best_score = score;
-                    best_pos = candidate;
-                }
-            }
-        }
-
-        let copy_len = WSOLA_WINDOW.min(target_len - out_pos);
-        for i in 0..copy_len {
-            let w = hann[i];
-            output[out_pos + i] += samples[best_pos + i] * w;
-            weight_sum[out_pos + i] += w;
-        }
-        prev_in_pos = best_pos;
-        out_pos += WSOLA_HOP;
-    }
-
-    for (sample, &w) in output.iter_mut().zip(&weight_sum) {
-        if w > 1e-4 {
-            *sample /= w;
-        }
-    }
-    output
 }
 
 fn assemble_master_track(
@@ -593,9 +608,9 @@ fn assemble_master_track(
 
     for (index, (utterance, raw_pcm)) in utterances.iter().zip(synthesized_pcm).enumerate() {
         if raw_pcm.is_empty() || !raw_pcm.len().is_multiple_of(2) {
-            return Err("Doubao returned invalid audio data.".into());
+            return Err("Provider returned invalid audio data.".into());
         }
-        let mut samples = pcm_bytes_to_f32(raw_pcm);
+        let mut samples = tts_providers::pcm_bytes_to_f32(raw_pcm);
         let placed_start = utterance.start.max(cursor_sec);
         let raw_duration = samples.len() as f64 / sample_rate;
 
@@ -605,7 +620,7 @@ fn assemble_master_track(
             if raw_duration > budget {
                 let speed = (raw_duration / budget).clamp(1.0, MAX_AUTO_FIT_SPEED);
                 if speed > 1.01 {
-                    samples = wsola_stretch_mono_24k(&samples, speed);
+                    samples = tts_providers::wsola_stretch_mono_24k(&samples, speed);
                 }
             }
         }
@@ -655,7 +670,7 @@ fn assemble_master_track(
         0.0
     };
 
-    let pcm_bytes = f32_to_pcm_bytes(&master);
+    let pcm_bytes = tts_providers::f32_to_pcm_bytes(&master);
     let (wav_bytes, duration) = speech::pcm_bytes_to_wav(&pcm_bytes)?;
     Ok(AssembledAiVoice {
         wav_bytes,
@@ -716,9 +731,15 @@ fn write_cached_pcm(dir: &Path, path: &Path, pcm: &[u8]) {
     }
 }
 
-fn write_wav_file(project: &Path, wav_bytes: &[u8]) -> Result<String, String> {
+fn write_wav_file(
+    project: &Path,
+    provider_id: &str,
+    speaker: &str,
+    wav_bytes: &[u8],
+) -> Result<String, String> {
     let dir = ensure_ai_voice_dir(project, None)?;
-    let filename = format!("ai-voice-{}.wav", uuid::Uuid::new_v4());
+    let tag = voice_path_tag(provider_id, speaker);
+    let filename = format!("ai-voice-{tag}-{}.wav", uuid::Uuid::new_v4());
     let dest = dir.join(&filename);
     let mut temp = tempfile::Builder::new()
         .prefix(".ai-voice-")
@@ -735,52 +756,96 @@ fn write_wav_file(project: &Path, wav_bytes: &[u8]) -> Result<String, String> {
     Ok(format!("{AI_VOICE_PATH_PREFIX}{filename}"))
 }
 
-fn apply_ai_voice_to_project(
-    project: &mut ProjectConfiguration,
+struct ApplyAiVoice {
     relative_path: String,
     track_name: String,
     start: f64,
     duration: f64,
     initial_gain_db: f32,
     next_lane: u32,
+    provider_id: String,
     speaker: String,
     signature: String,
     mute_original_mic: bool,
     has_microphone: bool,
-) -> Option<u32> {
-    let timeline: &mut TimelineConfiguration = project.timeline.as_mut()?;
-    let existing = timeline
-        .audio_segments
-        .iter()
-        .find(|segment| is_ai_voice_path(&segment.path))
-        .map(|segment| (segment.track, segment.volume_db));
-    timeline
-        .audio_segments
-        .retain(|segment| !is_ai_voice_path(&segment.path));
-    let (lane, gain_db) = match existing {
-        Some((lane, volume_db)) => (lane, volume_db),
-        None => {
-            let lane = (0..=next_lane)
-                .find(|candidate| {
-                    !timeline
-                        .audio_segments
-                        .iter()
-                        .any(|segment| segment.track == *candidate)
-                })
-                .unwrap_or(next_lane);
-            (lane, initial_gain_db)
-        }
-    };
-    let mut segment: AudioTrackSegment = crate::editor_edits::default_audio_segment(
-        start,
-        start + duration,
-        lane,
+    mode: ApplyMode,
+}
+
+fn apply_ai_voice_to_project(
+    project: &mut ProjectConfiguration,
+    params: ApplyAiVoice,
+) -> Option<(u32, bool)> {
+    let ApplyAiVoice {
         relative_path,
         track_name,
-        Some(duration),
-    );
-    segment.volume_db = gain_db;
-    crate::editor_edits::insert_audio_segment(timeline, segment);
+        start,
+        duration,
+        initial_gain_db,
+        next_lane,
+        provider_id,
+        speaker,
+        signature,
+        mute_original_mic,
+        has_microphone,
+        mode,
+    } = params;
+    let update_index = (mode == ApplyMode::UpdateCurrentTrack)
+        .then(|| find_matching_ai_voice_index(project, &provider_id, &speaker))
+        .flatten();
+    let timeline: &mut TimelineConfiguration = project.timeline.as_mut()?;
+    let (lane, updated_in_place) = if let Some(target_idx) = update_index {
+        for (idx, seg) in timeline.audio_segments.iter_mut().enumerate() {
+            if idx != target_idx && is_ai_voice_path(&seg.path) {
+                seg.enabled = false;
+            }
+        }
+        let seg = timeline.audio_segments.get_mut(target_idx)?;
+        let lane = seg.track;
+        seg.path = relative_path;
+        seg.name = Some(track_name);
+        seg.start = start;
+        seg.end = start + duration;
+        seg.trim_start = 0.0;
+        seg.duration = Some(duration);
+        seg.enabled = true;
+        seg.fade_in = seg.fade_in.min(duration);
+        seg.fade_out = seg.fade_out.min(duration);
+        (lane, true)
+    } else {
+        for seg in &mut timeline.audio_segments {
+            if is_ai_voice_path(&seg.path) {
+                seg.enabled = false;
+            }
+        }
+        let end = start + duration;
+        let max_candidate = timeline
+            .audio_segments
+            .iter()
+            .map(|seg| seg.track.saturating_add(1))
+            .max()
+            .unwrap_or(0)
+            .max(next_lane);
+        let lane = (0..=max_candidate)
+            .find(|&candidate| {
+                !timeline
+                    .audio_segments
+                    .iter()
+                    .any(|seg| seg.track == candidate && seg.start < end && seg.end > start)
+            })
+            .unwrap_or(max_candidate);
+        let mut segment: AudioTrackSegment = crate::editor_edits::default_audio_segment(
+            start,
+            end,
+            lane,
+            relative_path,
+            track_name,
+            Some(duration),
+        );
+        segment.volume_db = initial_gain_db;
+        segment.enabled = true;
+        crate::editor_edits::insert_audio_segment(timeline, segment);
+        (lane, false)
+    };
 
     if has_microphone {
         if mute_original_mic {
@@ -798,77 +863,126 @@ fn apply_ai_voice_to_project(
             }
         }
     }
+    project.audio.ai_voice_provider = Some(provider_id);
     project.audio.ai_voice_speaker = Some(speaker);
     project.audio.ai_voice_signature = Some(signature);
-    Some(lane)
+    Some((lane, updated_in_place))
+}
+
+fn toggle_ai_voice_track_in_project(
+    project: &mut ProjectConfiguration,
+    target_index: usize,
+    mute_original_mic: bool,
+    has_microphone: bool,
+) -> Option<(u32, bool)> {
+    let timeline = project.timeline.as_mut()?;
+    let target = timeline.audio_segments.get(target_index)?;
+    if !is_ai_voice_path(&target.path) {
+        return None;
+    }
+    let lane = target.track;
+    let enable = !target.enabled;
+    if enable {
+        for (idx, seg) in timeline.audio_segments.iter_mut().enumerate() {
+            if is_ai_voice_path(&seg.path) {
+                seg.enabled = idx == target_index;
+            }
+        }
+        if has_microphone && mute_original_mic {
+            if project.audio.replaced_mic_volume_db.is_none()
+                && project.audio.mic_volume_db > MIC_MUTE_DB
+            {
+                project.audio.replaced_mic_volume_db = Some(project.audio.mic_volume_db);
+            }
+            project.audio.mic_volume_db = MIC_MUTE_DB;
+        }
+    } else {
+        timeline.audio_segments[target_index].enabled = false;
+        let any_enabled = timeline
+            .audio_segments
+            .iter()
+            .any(|seg| seg.enabled && is_ai_voice_path(&seg.path));
+        if !any_enabled {
+            if let Some(previous_db) = project.audio.replaced_mic_volume_db.take()
+                && previous_db.is_finite()
+                && previous_db > MIC_MUTE_DB
+            {
+                project.audio.mic_volume_db = previous_db;
+            } else if project.audio.mic_volume_db <= MIC_MUTE_DB {
+                project.audio.mic_volume_db = 0.0;
+            }
+        }
+    }
+    Some((lane, enable))
 }
 
 fn restore_original_voice_in_project(project: &mut ProjectConfiguration) -> bool {
-    let had_ai_segment = project.timeline.as_ref().is_some_and(|timeline| {
-        timeline
-            .audio_segments
-            .iter()
-            .any(|segment| is_ai_voice_path(&segment.path))
-    });
-    let had_meta = project.audio.ai_voice_speaker.is_some()
-        || project.audio.ai_voice_signature.is_some()
-        || project.audio.replaced_mic_volume_db.is_some();
-    if !had_ai_segment && !had_meta {
-        return false;
-    }
+    let mut muted_any = false;
     if let Some(timeline) = project.timeline.as_mut() {
-        timeline
-            .audio_segments
-            .retain(|segment| !is_ai_voice_path(&segment.path));
+        for segment in &mut timeline.audio_segments {
+            if is_ai_voice_path(&segment.path) && segment.enabled {
+                segment.enabled = false;
+                muted_any = true;
+            }
+        }
     }
+    let mut restored_mic = false;
     if let Some(previous_db) = project.audio.replaced_mic_volume_db.take()
         && previous_db.is_finite()
         && previous_db > MIC_MUTE_DB
     {
         project.audio.mic_volume_db = previous_db;
+        restored_mic = true;
     } else if project.audio.mic_volume_db <= MIC_MUTE_DB {
         project.audio.mic_volume_db = 0.0;
+        restored_mic = true;
     }
-    project.audio.ai_voice_speaker = None;
-    project.audio.ai_voice_signature = None;
-    true
+    let cleared_sig = project.audio.ai_voice_signature.take().is_some();
+    muted_any || restored_mic || cleared_sig
 }
 
-fn voice_tag(id: &str) -> &'static str {
-    match id {
-        speech::VOICE => tr::editor::ai_voice::tag_vivi(),
-        "zh_male_shenyeboke_uranus_bigtts" => tr::editor::ai_voice::tag_shenyeboke(),
-        "zh_female_cancan_uranus_bigtts" => tr::editor::ai_voice::tag_cancan(),
-        "zh_male_liufei_uranus_bigtts" => tr::editor::ai_voice::tag_liufei(),
-        "zh_female_shuangkuaisisi_uranus_bigtts" => tr::editor::ai_voice::tag_shuangkuaisisi(),
-        "zh_male_m191_uranus_bigtts" => tr::editor::ai_voice::tag_yunzhou(),
-        "zh_female_xiaohe_uranus_bigtts" => tr::editor::ai_voice::tag_xiaohe(),
-        "zh_male_taocheng_uranus_bigtts" => tr::editor::ai_voice::tag_xiaotian(),
-        "zh_male_youyoujunzi_uranus_bigtts" => tr::editor::ai_voice::tag_youyoujunzi(),
-        "en_male_tim_uranus_bigtts" => tr::editor::ai_voice::tag_tim(),
-        "en_female_dacey_uranus_bigtts" => tr::editor::ai_voice::tag_dacey(),
-        _ => tr::editor::ai_voice::custom_voice_tag(),
+fn voice_tag(provider_id: &str, voice: &TtsVoice) -> String {
+    if provider_id == "doubao" {
+        let tag = match voice.id {
+            speech::VOICE => tr::editor::ai_voice::tag_vivi(),
+            "zh_male_shenyeboke_uranus_bigtts" => tr::editor::ai_voice::tag_shenyeboke(),
+            "zh_female_cancan_uranus_bigtts" => tr::editor::ai_voice::tag_cancan(),
+            "zh_male_liufei_uranus_bigtts" => tr::editor::ai_voice::tag_liufei(),
+            "zh_female_shuangkuaisisi_uranus_bigtts" => tr::editor::ai_voice::tag_shuangkuaisisi(),
+            "zh_male_m191_uranus_bigtts" => tr::editor::ai_voice::tag_yunzhou(),
+            "zh_female_xiaohe_uranus_bigtts" => tr::editor::ai_voice::tag_xiaohe(),
+            "zh_male_taocheng_uranus_bigtts" => tr::editor::ai_voice::tag_xiaotian(),
+            "zh_male_youyoujunzi_uranus_bigtts" => tr::editor::ai_voice::tag_youyoujunzi(),
+            "en_male_tim_uranus_bigtts" => tr::editor::ai_voice::tag_tim(),
+            "en_female_dacey_uranus_bigtts" => tr::editor::ai_voice::tag_dacey(),
+            _ => tr::editor::ai_voice::custom_voice_tag(),
+        };
+        return tag.to_string();
     }
+    let gender = match voice.gender {
+        VoiceGender::Female => tr::editor::ai_voice::filter_female(),
+        VoiceGender::Male => tr::editor::ai_voice::filter_male(),
+    };
+    let lang = match voice.language {
+        VoiceLanguage::Chinese => "中文",
+        VoiceLanguage::English => tr::editor::ai_voice::filter_english(),
+    };
+    format!("{lang} · {gender}")
 }
 
-fn voice_display_name(speaker: &str) -> String {
-    speech::voice_display_name(speaker)
-        .map(str::to_string)
-        .unwrap_or_else(|| speaker.to_string())
-}
-
-fn matches_filter(preset: &VoicePreset, filter: VoiceFilter) -> bool {
+fn matches_filter(voice: &TtsVoice, filter: VoiceFilter) -> bool {
     match filter {
         VoiceFilter::All => true,
-        VoiceFilter::Female => preset.gender == VoiceGender::Female,
-        VoiceFilter::Male => preset.gender == VoiceGender::Male,
-        VoiceFilter::English => preset.language == VoiceLanguage::English,
+        VoiceFilter::Female => voice.gender == VoiceGender::Female,
+        VoiceFilter::Male => voice.gender == VoiceGender::Male,
+        VoiceFilter::English => voice.language == VoiceLanguage::English,
     }
 }
 
-fn sample_text_for_voice(speaker: &str, utterances: &[Utterance]) -> String {
-    let english_voice = speech::voice_preset(speaker)
-        .is_some_and(|preset| preset.language == VoiceLanguage::English);
+fn sample_text_for_voice(provider_id: &str, speaker: &str, utterances: &[Utterance]) -> String {
+    let english_voice = tts_providers::provider(provider_id)
+        .and_then(|spec| spec.voice(speaker))
+        .is_some_and(|voice| voice.language == VoiceLanguage::English);
     if let Some(first) = utterances.first() {
         let trimmed: String = first.text.chars().take(72).collect();
         let has_cjk = trimmed.chars().any(cap_project::is_unspaced_script);
@@ -890,7 +1004,7 @@ fn play_wav_bytes(wav: Vec<u8>, cancel: &AtomicBool) -> Result<(), String> {
     let play = || -> anyhow::Result<()> {
         let (_stream, handle) = rodio::OutputStream::try_default()?;
         let sink = rodio::Sink::try_new(&handle)?;
-        sink.set_volume(0.8);
+        sink.set_volume(0.85);
         sink.append(rodio::Decoder::new(Cursor::new(wav))?);
         while !sink.empty() && !cancel.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(25));
@@ -898,7 +1012,7 @@ fn play_wav_bytes(wav: Vec<u8>, cancel: &AtomicBool) -> Result<(), String> {
         sink.stop();
         Ok(())
     };
-    play().map_err(|_| tr::settings::speech::play_failed().into())
+    play().map_err(|error| format!("{} ({error})", tr::settings::speech::play_failed()))
 }
 
 fn project_has_translations(project: &ProjectConfiguration) -> bool {
@@ -928,110 +1042,210 @@ fn project_utterances(project: &ProjectConfiguration, use_translated: bool) -> V
 
 impl EditorWindow {
     pub(crate) fn open_ai_voice_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar.tab = SidebarTab::Audio;
+        self.reveal_audio_sidebar(window, cx);
         self.audio_picker = None;
         self.audio_library.online.cancel_preview();
         self.library_audition = None;
-        let saved = load_saved_speech_settings();
-        if let Some(custom) = custom_from_settings(&saved) {
-            self.sidebar.ai_voice.custom_voice = Some(custom);
-        }
         if project_has_ai_voice(&self.project) {
             self.sidebar.ai_voice.sync_from_project(&self.project);
         } else {
-            self.sidebar.ai_voice.selected_speaker = saved.speaker;
-            self.sidebar.ai_voice.resource_id = saved.resource_id;
+            let active = tts_providers::active_provider_id();
+            self.sidebar
+                .ai_voice
+                .apply_provider_config(tts_providers::provider_config(active));
         }
         self.sidebar.ai_voice.open = true;
+        self.sidebar.ai_voice.key_editor_open = false;
         self.sidebar.ai_voice.error = None;
-        self.sidebar.scroll.set_offset(gpui::point(px(0.), px(0.)));
-        self.ensure_ai_voice_key_input(window, cx);
-        if credential_is_ready(&self.sidebar.ai_voice) {
-            self.sidebar.ai_voice.credential = CredentialState::Ready;
-        } else {
-            self.ensure_ai_voice_credential(window, cx);
-        }
+        self.ensure_ai_voice_inputs(window, cx);
+        self.sync_ai_voice_input_values(cx);
+        self.ensure_ai_voice_credential(window, cx);
         self.invalidate_sidebar(cx);
         cx.notify();
     }
 
-    fn ensure_ai_voice_key_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar.ai_voice.key_input.is_some() {
+    fn ensure_ai_voice_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar.ai_voice.key_input.is_none() {
+            let input = cx.new(|cx| {
+                let mut input = ui::TextInputState::single_line(window, cx);
+                input.set_secret(true, cx);
+                input.set_placeholder(tr::editor::ai_voice::key_placeholder());
+                input
+            });
+            self.sidebar.ai_voice.key_input = Some(input);
+        }
+        if self.sidebar.ai_voice.base_url_input.is_none() {
+            let input = cx.new(|cx| ui::TextInputState::single_line(window, cx));
+            self.sidebar.ai_voice.base_url_input = Some(input);
+        }
+        if self.sidebar.ai_voice.model_input.is_none() {
+            let input = cx.new(|cx| ui::TextInputState::single_line(window, cx));
+            self.sidebar.ai_voice.model_input = Some(input);
+        }
+        if self.sidebar.ai_voice.custom_voice_input.is_none() {
+            let input = cx.new(|cx| {
+                let mut input = ui::TextInputState::single_line(window, cx);
+                input.set_placeholder(tr::editor::ai_voice::custom_voice_placeholder());
+                input
+            });
+            self.sidebar.ai_voice.custom_voice_input = Some(input);
+        }
+    }
+
+    fn sync_ai_voice_input_values(&mut self, cx: &mut Context<Self>) {
+        let base_url = self.sidebar.ai_voice.base_url.clone();
+        let model = self.sidebar.ai_voice.model.clone();
+        let speaker = self.sidebar.ai_voice.selected_speaker.clone();
+        if let Some(input) = self.sidebar.ai_voice.base_url_input.clone() {
+            input.update(cx, |state, cx| state.set_text(base_url, cx));
+        }
+        if let Some(input) = self.sidebar.ai_voice.model_input.clone() {
+            input.update(cx, |state, cx| state.set_text(model, cx));
+        }
+        if let Some(input) = self.sidebar.ai_voice.custom_voice_input.clone() {
+            input.update(cx, |state, cx| state.set_text(speaker, cx));
+        }
+        if let Some(input) = self.sidebar.ai_voice.key_input.clone() {
+            input.update(cx, |state, cx| state.set_text("", cx));
+        }
+    }
+
+    fn select_ai_voice_provider(
+        &mut self,
+        provider_id: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar.ai_voice.is_synthesizing() {
             return;
         }
-        let input = cx.new(|cx| {
-            let mut input = ui::TextInputState::single_line(window, cx);
-            input.set_secret(true, cx);
-            input.set_placeholder(tr::editor::ai_voice::key_placeholder());
-            input
-        });
-        self.sidebar.ai_voice.key_input = Some(input);
+        self.sidebar.ai_voice.stop_audition();
+        let config = tts_providers::provider_config(provider_id);
+        self.sidebar.ai_voice.apply_provider_config(config);
+        self.sidebar.ai_voice.key_editor_open = false;
+        self.ensure_ai_voice_inputs(window, cx);
+        self.sync_ai_voice_input_values(cx);
+        self.ensure_ai_voice_credential(window, cx);
+        self.invalidate_sidebar(cx);
+        cx.notify();
     }
 
     fn ensure_ai_voice_credential(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar.ai_voice.credential == CredentialState::Checking {
-            return;
-        }
-        if ai_store::key_available_cached(Kind::Tts, "doubao") == Some(true) {
-            self.sidebar.ai_voice.credential = CredentialState::Ready;
-            return;
-        }
+        let provider_id = self.sidebar.ai_voice.provider_id.clone();
+        let base_url = self.sidebar.ai_voice.base_url.clone();
         self.sidebar.ai_voice.credential = CredentialState::Checking;
         cx.spawn_in(window, async move |this, cx| {
-            let found = gpui_tokio::Tokio::spawn(cx, async {
-                tokio::task::spawn_blocking(resolve_tts_key)
-                    .await
-                    .ok()
-                    .flatten()
-                    .is_some()
+            let source = gpui_tokio::Tokio::spawn(cx, async move {
+                tokio::task::spawn_blocking(move || {
+                    tts_providers::key_candidates(&provider_id, &base_url)
+                        .into_iter()
+                        .next()
+                        .map(|(src, _)| src)
+                })
+                .await
+                .ok()
+                .flatten()
             })
             .await
-            .unwrap_or(false);
+            .ok()
+            .flatten();
             let _ = this.update_in(cx, |this, _, cx| {
-                this.sidebar.ai_voice.credential = if found {
+                this.sidebar.ai_voice.key_source = source;
+                this.sidebar.ai_voice.credential = if source.is_some() {
                     CredentialState::Ready
                 } else {
                     CredentialState::Missing
                 };
+                if source.is_none() {
+                    this.sidebar.ai_voice.key_editor_open = true;
+                }
                 this.invalidate_sidebar(cx);
             });
         })
         .detach();
     }
 
-    fn save_ai_voice_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn save_ai_voice_provider_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar.ai_voice.saving_key {
             return;
         }
-        let Some(input) = self.sidebar.ai_voice.key_input.clone() else {
-            return;
-        };
-        let typed = input.read(cx).text().trim().to_string();
-        if typed.is_empty() {
+        let provider_id = self.sidebar.ai_voice.provider_id.clone();
+        let typed_key = self
+            .sidebar
+            .ai_voice
+            .key_input
+            .as_ref()
+            .map(|input| input.read(cx).text().trim().to_string())
+            .unwrap_or_default();
+        let base_url = self
+            .sidebar
+            .ai_voice
+            .base_url_input
+            .as_ref()
+            .map(|input| input.read(cx).text().trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| self.sidebar.ai_voice.base_url.clone());
+        let model = self
+            .sidebar
+            .ai_voice
+            .model_input
+            .as_ref()
+            .map(|input| input.read(cx).text().trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| self.sidebar.ai_voice.model.clone());
+        let speaker = self.sidebar.ai_voice.selected_speaker.clone();
+
+        if provider_id != "custom" && typed_key.is_empty() && !self.sidebar.ai_voice.is_ready() {
             self.sidebar.ai_voice.key_notice =
                 Some(Err(tr::settings::speech::key_required().to_string()));
             self.invalidate_sidebar(cx);
             return;
         }
+
+        let config = TtsConfig {
+            provider_id: provider_id.clone(),
+            base_url: base_url.clone(),
+            model: model.clone(),
+            speaker,
+        };
         self.sidebar.ai_voice.saving_key = true;
         self.sidebar.ai_voice.key_notice = None;
         self.invalidate_sidebar(cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = gpui_tokio::Tokio::spawn(cx, async move {
-                tokio::task::spawn_blocking(move || ai_store::set_key(Kind::Tts, "doubao", &typed))
-                    .await
-                    .map_err(|error| error.to_string())?
+                tokio::task::spawn_blocking(move || {
+                    let key_opt = (!typed_key.is_empty()).then_some(typed_key.as_str());
+                    tts_providers::save_provider_config(&config, key_opt)?;
+                    let source = tts_providers::key_candidates(&provider_id, &base_url)
+                        .into_iter()
+                        .next()
+                        .map(|(src, _)| src);
+                    Ok::<_, String>((base_url, model, source))
+                })
+                .await
+                .map_err(|error| error.to_string())?
             })
             .await
             .unwrap_or_else(|error| Err(error.to_string()));
             let _ = this.update_in(cx, |this, _, cx| {
                 this.sidebar.ai_voice.saving_key = false;
                 match result {
-                    Ok(()) => {
-                        this.sidebar.ai_voice.credential = CredentialState::Ready;
+                    Ok((saved_url, saved_model, source)) => {
+                        this.sidebar.ai_voice.base_url = saved_url;
+                        this.sidebar.ai_voice.model = saved_model;
+                        this.sidebar.ai_voice.key_source = source;
+                        this.sidebar.ai_voice.credential = if source.is_some() {
+                            CredentialState::Ready
+                        } else {
+                            CredentialState::Missing
+                        };
+                        this.sidebar.ai_voice.key_editor_open = source.is_none();
                         this.sidebar.ai_voice.key_notice =
                             Some(Ok(tr::editor::ai_voice::key_saved()));
-                        input.update(cx, |state, cx| state.set_text("", cx));
+                        this.sidebar.ai_voice.error = None;
+                        if let Some(input) = this.sidebar.ai_voice.key_input.clone() {
+                            input.update(cx, |state, cx| state.set_text("", cx));
+                        }
                     }
                     Err(error) => {
                         this.sidebar.ai_voice.key_notice = Some(Err(error));
@@ -1049,12 +1263,13 @@ impl EditorWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let provider_id = self.sidebar.ai_voice.provider_id.clone();
         let same_active = self
             .sidebar
             .ai_voice
             .audition
             .as_ref()
-            .is_some_and(|handle| handle.speaker == speaker);
+            .is_some_and(|handle| handle.provider_id == provider_id && handle.speaker == speaker);
         self.sidebar.ai_voice.stop_audition();
         if same_active {
             self.invalidate_sidebar(cx);
@@ -1063,16 +1278,30 @@ impl EditorWindow {
         self.stop_playback(cx);
         self.library_audition = None;
         self.audio_library.online.cancel_preview();
+        self.sidebar.ai_voice.selected_speaker = speaker.clone();
         self.sidebar.ai_voice.error = None;
+        if !self.sidebar.ai_voice.is_ready() {
+            self.sidebar.ai_voice.key_editor_open = true;
+            self.ensure_ai_voice_inputs(window, cx);
+            if let Some(input) = &self.sidebar.ai_voice.key_input {
+                window.focus(&input.read(cx).focus_handle(), cx);
+            }
+            self.sidebar.ai_voice.key_notice =
+                Some(Err(tr::settings::speech::key_required().to_string()));
+            self.invalidate_sidebar(cx);
+            return;
+        }
 
         let utterances = project_utterances(&self.project, self.sidebar.ai_voice.use_translated);
-        let sample_text = sample_text_for_voice(&speaker, &utterances);
-        let settings = speech::Settings {
-            resource_id: self.sidebar.ai_voice.resource_id.clone(),
+        let sample_text = sample_text_for_voice(&provider_id, &speaker, &utterances);
+        let config = TtsConfig {
+            provider_id: provider_id.clone(),
+            base_url: self.sidebar.ai_voice.base_url.clone(),
+            model: self.sidebar.ai_voice.model.clone(),
             speaker: speaker.clone(),
         };
         let speech_rate = self.sidebar.ai_voice.speech_rate;
-        let mem_key = cache_key(&settings, speech_rate, &sample_text);
+        let mem_key = cache_key(&config, speech_rate, &sample_text);
         let cached = self.sidebar.ai_voice.audition_cache.get(&mem_key).cloned();
 
         self.sidebar.ai_voice.audition_generation =
@@ -1081,7 +1310,8 @@ impl EditorWindow {
         let cancel = Arc::new(AtomicBool::new(false));
         let cancel_worker = cancel.clone();
         self.sidebar.ai_voice.audition = Some(AuditionHandle {
-            speaker: speaker.clone(),
+            provider_id,
+            speaker,
             loading: cached.is_none(),
             cancel,
             generation,
@@ -1092,22 +1322,10 @@ impl EditorWindow {
             let synth_result = if let Some(wav) = cached {
                 Ok(wav)
             } else {
-                let synth_settings = settings.clone();
                 let fetched = gpui_tokio::Tokio::spawn(cx, async move {
-                    let key = tokio::task::spawn_blocking(resolve_tts_key)
-                        .await
-                        .map_err(|error| error.to_string())?
-                        .ok_or_else(|| tr::settings::speech::key_required().to_string())?;
-                    let audio = speech::synthesize_with_options(
-                        &synth_settings,
-                        &key,
-                        &sample_text,
-                        SynthesisOptions {
-                            captions: false,
-                            speech_rate,
-                        },
-                    )
-                    .await?;
+                    let audio =
+                        tts_providers::synthesize_tts(&config, &sample_text, speech_rate, None)
+                            .await?;
                     Ok::<Vec<u8>, String>(audio.wav)
                 })
                 .await
@@ -1147,7 +1365,7 @@ impl EditorWindow {
                 Err(error) => Err(error),
             };
 
-            let _ = this.update_in(cx, |this, _, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 if this
                     .sidebar
                     .ai_voice
@@ -1158,6 +1376,10 @@ impl EditorWindow {
                     this.sidebar.ai_voice.audition = None;
                 }
                 if let Err(error) = play_result {
+                    if speech::is_auth_or_permission_error(&error) {
+                        this.sidebar.ai_voice.key_editor_open = true;
+                    }
+                    this.show_notice(error.clone(), window, cx);
                     this.sidebar.ai_voice.error = Some(error);
                 }
                 this.invalidate_sidebar(cx);
@@ -1193,17 +1415,27 @@ impl EditorWindow {
         .detach();
     }
 
-    fn start_ai_voice_synthesis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_ai_voice_synthesis(
+        &mut self,
+        mode: ApplyMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.sidebar.ai_voice.is_synthesizing() || self.busy_reason().is_some() {
             return;
         }
-        if !credential_is_ready(&self.sidebar.ai_voice) {
-            self.ensure_ai_voice_key_input(window, cx);
+        if !self.sidebar.ai_voice.is_ready() {
+            self.sidebar.ai_voice.key_editor_open = true;
+            self.ensure_ai_voice_inputs(window, cx);
+            if let Some(input) = &self.sidebar.ai_voice.key_input {
+                window.focus(&input.read(cx).focus_handle(), cx);
+            }
+            self.sidebar.ai_voice.key_notice =
+                Some(Err(tr::settings::speech::key_required().to_string()));
             self.ensure_ai_voice_credential(window, cx);
             self.invalidate_sidebar(cx);
             return;
         }
-        self.sidebar.ai_voice.credential = CredentialState::Ready;
         let utterances = project_utterances(&self.project, self.sidebar.ai_voice.use_translated);
         if utterances.is_empty() {
             self.sidebar.ai_voice.error = Some(tr::editor::ai_voice::need_captions_hint().into());
@@ -1216,19 +1448,14 @@ impl EditorWindow {
         self.library_audition = None;
         self.audio_library.online.cancel_preview();
 
-        let settings = self.sidebar.ai_voice.settings();
+        let config = self.sidebar.ai_voice.config();
         let speech_rate = self.sidebar.ai_voice.speech_rate;
         let auto_fit = self.sidebar.ai_voice.auto_fit;
         let mute_original_mic = self.sidebar.ai_voice.mute_original_mic;
         let use_translated =
             self.sidebar.ai_voice.use_translated && project_has_translations(&self.project);
-        let signature = compute_signature(
-            &settings,
-            speech_rate,
-            auto_fit,
-            use_translated,
-            &utterances,
-        );
+        let signature =
+            compute_signature(&config, speech_rate, auto_fit, use_translated, &utterances);
         let total = utterances.len();
         self.sidebar.ai_voice.synthesis_generation =
             self.sidebar.ai_voice.synthesis_generation.wrapping_add(1);
@@ -1247,13 +1474,22 @@ impl EditorWindow {
         cx.notify();
 
         let (progress_tx, mut progress_rx) = tokio::sync::mpsc::channel::<usize>(total.max(1));
-        let worker_settings = settings.clone();
+        let worker_config = config.clone();
         let worker_project = project_path.clone();
         let worker = gpui_tokio::Tokio::spawn(cx, async move {
-            let key = tokio::task::spawn_blocking(resolve_tts_key)
+            let provider_id = worker_config.provider_id.clone();
+            let base_url = worker_config.base_url.clone();
+            let candidates = Arc::new(
+                tokio::task::spawn_blocking(move || {
+                    tts_providers::key_candidates(&provider_id, &base_url)
+                })
                 .await
-                .map_err(|error| error.to_string())?
-                .ok_or_else(|| tr::settings::speech::key_required().to_string())?;
+                .map_err(|error| error.to_string())?,
+            );
+            if candidates.is_empty() {
+                return Err(tr::settings::speech::key_required().to_string());
+            }
+            let winning_key = Arc::new(tokio::sync::RwLock::new(None::<String>));
             let cache_dir = ensure_ai_voice_dir(&worker_project, Some(CACHE_DIR_NAME))?;
             let mut results: Vec<Option<Vec<u8>>> = vec![None; total];
             let mut pending = (0..total).collect::<std::collections::VecDeque<_>>();
@@ -1262,33 +1498,48 @@ impl EditorWindow {
 
             let spawn_job = |index: usize,
                              utterance: Utterance,
-                             settings: speech::Settings,
-                             key: String,
+                             cfg: TtsConfig,
+                             candidates: Arc<Vec<(KeySource, String)>>,
+                             winning_key: Arc<tokio::sync::RwLock<Option<String>>>,
                              cache_dir: PathBuf,
                              cancel: Arc<AtomicBool>| async move {
                 if cancel.load(Ordering::Relaxed) {
                     return Err("cancelled".to_string());
                 }
-                let key_hash = cache_key(&settings, speech_rate, &utterance.text);
+                let key_hash = cache_key(&cfg, speech_rate, &utterance.text);
                 let cache_path = cache_dir.join(format!("{key_hash}.pcm"));
                 if let Some(cached_pcm) = read_cached_pcm(&cache_path) {
                     return Ok((index, cached_pcm));
                 }
-                let audio = speech::synthesize_with_options(
-                    &settings,
-                    &key,
-                    &utterance.text,
-                    SynthesisOptions {
-                        captions: false,
+                let known_key = winning_key.read().await.clone();
+                let pcm = if let Some(key) = known_key {
+                    tts_providers::synthesize_with_known_key(
+                        &cfg,
+                        &key,
+                        &utterance.text,
                         speech_rate,
-                    },
-                )
-                .await?;
+                    )
+                    .await?
+                    .pcm
+                } else {
+                    let (audio, used_key) = tts_providers::synthesize_tts_with_candidates(
+                        &cfg,
+                        &candidates,
+                        &utterance.text,
+                        speech_rate,
+                    )
+                    .await?;
+                    let mut guard = winning_key.write().await;
+                    if guard.is_none() {
+                        *guard = Some(used_key);
+                    }
+                    audio.pcm
+                };
                 if cancel.load(Ordering::Relaxed) {
                     return Err("cancelled".to_string());
                 }
-                write_cached_pcm(&cache_dir, &cache_path, &audio.pcm);
-                Ok((index, audio.pcm))
+                write_cached_pcm(&cache_dir, &cache_path, &pcm);
+                Ok((index, pcm))
             };
 
             while running.len() < SYNTHESIS_CONCURRENCY
@@ -1297,8 +1548,9 @@ impl EditorWindow {
                 running.push(spawn_job(
                     index,
                     utterances[index].clone(),
-                    worker_settings.clone(),
-                    key.clone(),
+                    worker_config.clone(),
+                    candidates.clone(),
+                    winning_key.clone(),
                     cache_dir.clone(),
                     cancel_worker.clone(),
                 ));
@@ -1316,8 +1568,9 @@ impl EditorWindow {
                     running.push(spawn_job(
                         next_index,
                         utterances[next_index].clone(),
-                        worker_settings.clone(),
-                        key.clone(),
+                        worker_config.clone(),
+                        candidates.clone(),
+                        winning_key.clone(),
                         cache_dir.clone(),
                         cancel_worker.clone(),
                     ));
@@ -1336,7 +1589,12 @@ impl EditorWindow {
             })
             .await
             .map_err(|error| error.to_string())??;
-            let rel_path = write_wav_file(&worker_project, &assembled.wav_bytes)?;
+            let rel_path = write_wav_file(
+                &worker_project,
+                &worker_config.provider_id,
+                &worker_config.speaker,
+                &assembled.wav_bytes,
+            )?;
             let full_path = worker_project.join(&rel_path);
             let validated_duration = tokio::task::spawn_blocking(move || {
                 crate::editor_audio::validate_audio_duration(&full_path)
@@ -1400,8 +1658,14 @@ impl EditorWindow {
                             cx.notify();
                             return;
                         }
-                        let voice_name = voice_display_name(&settings.speaker);
-                        let track_name = tr::editor::ai_voice::track_name(&voice_name).to_string();
+                        let voice_name =
+                            tts_providers::voice_display_name(&config.provider_id, &config.speaker);
+                        let full_voice_label = format!(
+                            "{} · {voice_name}",
+                            tts_providers::provider_label(&config.provider_id)
+                        );
+                        let track_name =
+                            tr::editor::ai_voice::track_name(&full_voice_label).to_string();
                         let duration = assembled.duration.max(0.1);
                         let has_microphone =
                             this.summary().is_some_and(|summary| summary.has_microphone);
@@ -1411,29 +1675,47 @@ impl EditorWindow {
                             &rel_path,
                             &track_name,
                         );
-                        let mut placed_lane = None;
+                        let mut outcome = None;
                         let committed = this.edit_timeline_project(
                             |project| {
-                                placed_lane = apply_ai_voice_to_project(
+                                outcome = apply_ai_voice_to_project(
                                     project,
-                                    rel_path.clone(),
-                                    track_name.clone(),
-                                    assembled.start,
-                                    duration,
-                                    assembled.initial_gain_db,
-                                    next_lane,
-                                    settings.speaker.clone(),
-                                    signature.clone(),
-                                    mute_original_mic,
-                                    has_microphone,
+                                    ApplyAiVoice {
+                                        relative_path: rel_path.clone(),
+                                        track_name: track_name.clone(),
+                                        start: assembled.start,
+                                        duration,
+                                        initial_gain_db: assembled.initial_gain_db,
+                                        next_lane,
+                                        provider_id: config.provider_id.clone(),
+                                        speaker: config.speaker.clone(),
+                                        signature: signature.clone(),
+                                        mute_original_mic,
+                                        has_microphone,
+                                        mode,
+                                    },
                                 );
-                                placed_lane.is_some()
+                                outcome.is_some()
                             },
                             window,
                             cx,
                         );
                         if committed {
-                            if let Ok(value) = serde_json::to_value(&settings) {
+                            let _ = tts_providers::save_voice(&config.provider_id, &config.speaker);
+                            let _ = ai_store::set_endpoint(
+                                Kind::Tts,
+                                &config.provider_id,
+                                &Endpoint {
+                                    base_url: config.base_url.clone(),
+                                    model: config.model.clone(),
+                                },
+                            );
+                            if config.provider_id == "doubao"
+                                && let Ok(value) = serde_json::to_value(speech::Settings {
+                                    resource_id: config.model.clone(),
+                                    speaker: config.speaker.clone(),
+                                })
+                            {
                                 let _ = store::set_store_setting(
                                     speech::SETTINGS_SECTION,
                                     speech::SETTINGS_KEY,
@@ -1445,14 +1727,15 @@ impl EditorWindow {
                             }
                             this.imported_waveforms_stale = true;
                             this.sync_imported_waveforms(cx);
-                            if let Some(lane) = placed_lane {
+                            if let Some((lane, updated_in_place)) = outcome {
                                 this.reveal_timeline_row(TrackKind::Audio, lane, cx);
+                                let notice = if updated_in_place {
+                                    tr::editor::ai_voice::updated_notice(&full_voice_label)
+                                } else {
+                                    tr::editor::ai_voice::applied_notice(&full_voice_label)
+                                };
+                                this.show_notice(notice, window, cx);
                             }
-                            this.show_notice(
-                                tr::editor::ai_voice::applied_notice(&voice_name),
-                                window,
-                                cx,
-                            );
                         } else {
                             this.sidebar.ai_voice.error =
                                 Some(tr::editor::ai_voice::need_captions_hint().into());
@@ -1460,6 +1743,10 @@ impl EditorWindow {
                     }
                     Ok(None) => {}
                     Err(error) => {
+                        if speech::is_auth_or_permission_error(&error) {
+                            this.sidebar.ai_voice.key_editor_open = true;
+                        }
+                        this.show_notice(error.clone(), window, cx);
                         this.sidebar.ai_voice.error = Some(error);
                     }
                 }
@@ -1468,6 +1755,44 @@ impl EditorWindow {
             });
         })
         .detach();
+    }
+
+    fn toggle_ai_voice_track_active(
+        &mut self,
+        target_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.sidebar.ai_voice.is_synthesizing() {
+            return;
+        }
+        self.sidebar.ai_voice.stop_audition();
+        self.stop_playback(cx);
+        let mute_original_mic = self.sidebar.ai_voice.mute_original_mic;
+        let has_microphone = self.summary().is_some_and(|summary| summary.has_microphone);
+        let mut outcome = None;
+        let changed = self.edit_timeline_project(
+            |project| {
+                outcome = toggle_ai_voice_track_in_project(
+                    project,
+                    target_index,
+                    mute_original_mic,
+                    has_microphone,
+                );
+                outcome.is_some()
+            },
+            window,
+            cx,
+        );
+        if changed && let Some((lane, enabled)) = outcome {
+            if enabled {
+                self.reveal_timeline_row(TrackKind::Audio, lane, cx);
+            } else if !project_has_ai_voice(&self.project) {
+                self.show_notice(tr::editor::ai_voice::restored_notice(), window, cx);
+            }
+        }
+        self.invalidate_sidebar(cx);
+        cx.notify();
     }
 
     fn restore_original_voice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1500,11 +1825,11 @@ impl EditorWindow {
         if utterances.is_empty() {
             return false;
         }
-        let settings = self.sidebar.ai_voice.settings();
+        let config = self.sidebar.ai_voice.config();
         let use_translated =
             self.sidebar.ai_voice.use_translated && project_has_translations(&self.project);
         let current_sig = compute_signature(
-            &settings,
+            &config,
             self.sidebar.ai_voice.speech_rate,
             self.sidebar.ai_voice.auto_fit,
             use_translated,
@@ -1517,203 +1842,73 @@ impl EditorWindow {
         let theme = self.theme;
         let state = &self.sidebar.ai_voice;
         let has_active = project_has_ai_voice(&self.project);
+        let active_provider = self
+            .project
+            .audio
+            .ai_voice_provider
+            .as_deref()
+            .unwrap_or(tts_providers::active_provider_id());
         let active_voice_name = self
             .project
             .audio
             .ai_voice_speaker
             .as_deref()
-            .map(voice_display_name)
-            .unwrap_or_else(|| voice_display_name(&state.selected_speaker));
+            .map(|spk| tts_providers::voice_display_name(active_provider, spk))
+            .unwrap_or_else(|| {
+                tts_providers::voice_display_name(&state.provider_id, &state.selected_speaker)
+            });
         let accent = Hsla::from(theme.editor.accent);
         let card_border = Hsla::from(theme.editor.line);
         let card_bg = Hsla::from(theme.editor.card);
 
-        if !state.open {
-            let mut summary_card = div()
-                .flex()
-                .flex_col()
-                .gap(px(10.))
-                .p(px(12.))
-                .rounded(px(10.))
-                .bg(card_bg)
-                .border_1()
-                .border_color(card_border)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .min_w_0()
-                                .child(
-                                    svg()
-                                        .path("icons/volume-2.svg")
-                                        .size(px(15.))
-                                        .flex_none()
-                                        .text_color(accent),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(Hsla::from(theme.editor.text_1))
-                                        .truncate()
-                                        .child(tr::editor::ai_voice::title()),
-                                ),
-                        ),
-                );
-            if has_active {
-                summary_card = summary_card.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .py(px(6.))
-                        .rounded(px(8.))
-                        .bg(accent.opacity(0.10))
-                        .border_1()
-                        .border_color(accent.opacity(0.24))
-                        .child(
-                            svg()
-                                .path("icons/check.svg")
-                                .size(px(13.))
-                                .flex_none()
-                                .text_color(accent),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(Hsla::from(theme.editor.text_1))
-                                .truncate()
-                                .child(tr::editor::ai_voice::active_badge(&active_voice_name)),
-                        ),
-                );
-            } else {
-                summary_card = summary_card.child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(Hsla::from(theme.editor.text_2))
-                        .child(tr::editor::ai_voice::subtitle()),
-                );
-            }
-            let actions = if has_active {
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        ui::EditorButton::plain(&theme, "ai-voice-open")
-                            .tinted(&theme)
-                            .grow()
-                            .height(px(32.))
-                            .left_icon("icons/volume-2.svg")
-                            .icon_size(px(13.))
-                            .label(tr::editor::ai_voice::panel_change_voice())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_ai_voice_panel(window, cx);
-                            })),
-                    )
-                    .child(
-                        ui::EditorButton::plain(&theme, "ai-voice-restore-collapsed")
-                            .outlined(&theme)
-                            .height(px(32.))
-                            .left_icon("icons/rotate-ccw.svg")
-                            .icon_size(px(13.))
-                            .label(tr::editor::ai_voice::restore_original())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.restore_original_voice(window, cx);
-                            })),
-                    )
-            } else {
-                div().flex().child(
-                    ui::EditorButton::plain(&theme, "ai-voice-open")
-                        .tinted(&theme)
-                        .grow()
-                        .height(px(34.))
-                        .left_icon("icons/volume-2.svg")
-                        .right_icon("icons/chevron-right.svg")
-                        .right_icon_end(true)
-                        .icon_size(px(14.))
-                        .label(tr::editor::ai_voice::open_action())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_ai_voice_panel(window, cx);
-                        })),
-                )
-            };
-            return summary_card.child(actions).into_any_element();
-        }
-
-        let utterances = project_utterances(&self.project, state.use_translated);
-        let has_captions = !utterances.is_empty();
-        let has_translations = project_has_translations(&self.project);
-        let has_audio = self
-            .summary()
-            .is_some_and(|summary| summary.has_microphone || summary.has_system_audio);
-        let synthesizing = state.synthesis.is_some();
-        let needs_update = self.ai_voice_needs_update();
-        let trans_snapshot = transcription::ui_snapshot(&self.project_path);
-
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .child(
-                        svg()
-                            .path("icons/volume-2.svg")
-                            .size(px(15.))
-                            .flex_none()
-                            .text_color(accent),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(Hsla::from(theme.editor.text_1))
-                            .truncate()
-                            .child(tr::editor::ai_voice::title()),
-                    ),
-            )
-            .child(
-                ui::EditorButton::plain(&theme, "ai-voice-collapse")
-                    .width(px(26.))
-                    .height(px(26.))
-                    .left_icon("icons/x.svg")
-                    .icon_size(px(13.))
-                    .tooltip(&theme, tr::common::close())
-                    .disabled(synthesizing)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sidebar.ai_voice.stop_audition();
-                        this.sidebar.ai_voice.open = false;
-                        this.invalidate_sidebar(cx);
-                    })),
-            );
-
-        let mut panel = div()
-            .id("ai-voice-panel")
+        let mut summary_card = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .gap(px(10.))
             .p(px(12.))
             .rounded(px(10.))
             .bg(card_bg)
             .border_1()
             .border_color(card_border)
-            .child(header);
-
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .min_w_0()
+                            .child(
+                                svg()
+                                    .path("icons/volume-2.svg")
+                                    .size(px(15.))
+                                    .flex_none()
+                                    .text_color(accent),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Hsla::from(theme.editor.text_1))
+                                    .truncate()
+                                    .child(tr::editor::ai_voice::title()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(Hsla::from(theme.editor.text_2))
+                            .child(tts_providers::provider_label(
+                                tts_providers::active_provider_id(),
+                            )),
+                    ),
+            );
         if has_active {
-            panel = panel.child(
+            summary_card = summary_card.child(
                 div()
                     .flex()
                     .items_center()
@@ -1739,115 +1934,631 @@ impl EditorWindow {
                             .child(tr::editor::ai_voice::active_badge(&active_voice_name)),
                     ),
             );
+        } else {
+            summary_card = summary_card.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(Hsla::from(theme.editor.text_2))
+                    .child(tr::editor::ai_voice::subtitle()),
+            );
+        }
+        let actions = if has_active {
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(
+                    ui::EditorButton::plain(&theme, "ai-voice-open")
+                        .tinted(&theme)
+                        .grow()
+                        .height(px(32.))
+                        .left_icon("icons/volume-2.svg")
+                        .icon_size(px(13.))
+                        .label(tr::editor::ai_voice::panel_change_voice())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_ai_voice_panel(window, cx);
+                        })),
+                )
+                .child(
+                    ui::EditorButton::plain(&theme, "ai-voice-restore-collapsed")
+                        .outlined(&theme)
+                        .height(px(32.))
+                        .left_icon("icons/rotate-ccw.svg")
+                        .icon_size(px(13.))
+                        .label(tr::editor::ai_voice::restore_original())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.restore_original_voice(window, cx);
+                        })),
+                )
+        } else {
+            div().flex().child(
+                ui::EditorButton::plain(&theme, "ai-voice-open")
+                    .tinted(&theme)
+                    .grow()
+                    .height(px(34.))
+                    .left_icon("icons/volume-2.svg")
+                    .right_icon("icons/chevron-right.svg")
+                    .right_icon_end(true)
+                    .icon_size(px(14.))
+                    .label(if project_has_any_ai_voice(&self.project) {
+                        tr::editor::ai_voice::panel_change_voice()
+                    } else {
+                        tr::editor::ai_voice::open_action()
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_ai_voice_panel(window, cx);
+                    })),
+            )
+        };
+        summary_card.child(actions).into_any_element()
+    }
+
+    pub(crate) fn render_ai_voice_workspace(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let state = &self.sidebar.ai_voice;
+        let spec =
+            tts_providers::provider(&state.provider_id).unwrap_or(&tts_providers::PROVIDERS[0]);
+        let has_active = project_has_ai_voice(&self.project);
+        let utterances = project_utterances(&self.project, state.use_translated);
+        let has_captions = !utterances.is_empty();
+        let has_translations = project_has_translations(&self.project);
+        let has_audio = self
+            .summary()
+            .is_some_and(|summary| summary.has_microphone || summary.has_system_audio);
+        let has_microphone = self.summary().is_some_and(|summary| summary.has_microphone);
+        let synthesizing = state.synthesis.is_some();
+        let needs_update = self.ai_voice_needs_update();
+        let key_ready = state.is_ready();
+        let trans_snapshot = transcription::ui_snapshot(&self.project_path);
+
+        let accent = Hsla::from(theme.editor.accent);
+        let line = Hsla::from(theme.editor.line);
+        let text_1 = Hsla::from(theme.editor.text_1);
+        let text_2 = Hsla::from(theme.editor.text_2);
+        let ctl_bg = Hsla::from(theme.editor.ctl);
+
+        let duration_secs = utterances
+            .last()
+            .map(|last| (last.slot_end - utterances[0].start).max(0.0))
+            .unwrap_or(0.0);
+
+        let mut header_zone = div()
+            .flex_none()
+            .px(px(16.))
+            .pt(px(12.))
+            .pb(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .border_b_1()
+            .border_color(line)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.))
+                            .min_w_0()
+                            .child(
+                                svg()
+                                    .path("icons/volume-2.svg")
+                                    .size(px(15.))
+                                    .flex_none()
+                                    .text_color(accent),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text_1)
+                                    .truncate()
+                                    .child(tr::editor::ai_voice::title()),
+                            )
+                            .when(has_captions, |row| {
+                                row.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(text_2)
+                                        .truncate()
+                                        .child(format!(
+                                            "{} 句 · {}",
+                                            utterances.len(),
+                                            workbench_time(duration_secs)
+                                        )),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                ui::EditorButton::plain(&theme, "ai-voice-open-settings-top")
+                                    .width(px(26.))
+                                    .height(px(26.))
+                                    .left_icon("icons/settings-2.svg")
+                                    .icon_size(px(13.))
+                                    .tooltip(&theme, tr::editor::ai_voice::open_speech_settings())
+                                    .on_click(|_, _, cx| {
+                                        cx.defer(|cx| {
+                                            crate::app_windows::open_ai_settings(
+                                                crate::settings_ai::AiTab::Narration,
+                                                cx,
+                                            )
+                                        });
+                                    }),
+                            )
+                            .child(
+                                ui::EditorButton::plain(&theme, "ai-voice-collapse")
+                                    .filled(&theme)
+                                    .padding_x(px(10.))
+                                    .height(px(26.))
+                                    .text_size(px(12.))
+                                    .label(tr::editor::audio::library::done())
+                                    .disabled(synthesizing)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sidebar.ai_voice.close();
+                                        this.invalidate_sidebar(cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .id("ai-voice-provider-toggle")
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(30.))
+                            .px(px(10.))
+                            .rounded(px(7.))
+                            .bg(ctl_bg)
+                            .border_1()
+                            .border_color(if state.provider_menu_open {
+                                accent.opacity(0.6)
+                            } else {
+                                line
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sidebar.ai_voice.provider_menu_open =
+                                    !this.sidebar.ai_voice.provider_menu_open;
+                                this.invalidate_sidebar(cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .min_w_0()
+                                    .child(div().size(px(7.)).flex_none().rounded_full().bg(
+                                        if key_ready {
+                                            Hsla::from(gpui::rgb(0x22c55e))
+                                        } else {
+                                            text_2.opacity(0.45)
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(text_1)
+                                            .truncate()
+                                            .child(spec.display_name),
+                                    ),
+                            )
+                            .child(
+                                svg()
+                                    .path(if state.provider_menu_open {
+                                        "icons/chevron-up.svg"
+                                    } else {
+                                        "icons/chevron-down.svg"
+                                    })
+                                    .size(px(12.))
+                                    .flex_none()
+                                    .text_color(text_2),
+                            ),
+                    )
+                    .child(
+                        ui::EditorButton::plain(&theme, "ai-voice-toggle-key-editor")
+                            .outlined(&theme)
+                            .height(px(30.))
+                            .padding_x(px(10.))
+                            .text_size(px(12.))
+                            .label(if key_ready {
+                                tr::editor::ai_voice::manage_key()
+                            } else {
+                                tr::editor::ai_voice::configure_key()
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.ensure_ai_voice_inputs(window, cx);
+                                this.sidebar.ai_voice.key_editor_open =
+                                    !this.sidebar.ai_voice.key_editor_open;
+                                this.sidebar.ai_voice.provider_menu_open = false;
+                                if this.sidebar.ai_voice.key_editor_open {
+                                    this.sync_ai_voice_input_values(cx);
+                                }
+                                this.invalidate_sidebar(cx);
+                            })),
+                    ),
+            );
+
+        if state.provider_menu_open {
+            let mut menu = div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .p(px(4.))
+                .rounded(px(8.))
+                .bg(Hsla::from(theme.editor.card))
+                .border_1()
+                .border_color(line);
+            for item in tts_providers::PROVIDERS {
+                let selected = item.id == state.provider_id;
+                let ready = tts_providers::is_provider_ready(item.id);
+                let item_id = item.id;
+                menu = menu.child(
+                    div()
+                        .id(SharedString::from(format!("ai-voice-provider-{item_id}")))
+                        .h(px(30.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .bg(if selected {
+                            accent.opacity(0.12)
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .when(!selected, |row| {
+                            row.hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_ai_voice_provider(item_id, window, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .min_w_0()
+                                .child(div().size(px(6.)).flex_none().rounded_full().bg(if ready {
+                                    Hsla::from(gpui::rgb(0x22c55e))
+                                } else {
+                                    text_2.opacity(0.35)
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(text_1)
+                                        .truncate()
+                                        .child(item.display_name),
+                                ),
+                        )
+                        .when(selected, |row| {
+                            row.child(
+                                svg()
+                                    .path("icons/check.svg")
+                                    .size(px(12.))
+                                    .flex_none()
+                                    .text_color(accent),
+                            )
+                        }),
+                );
+            }
+            header_zone = header_zone.child(menu);
         }
 
-        if needs_update && !synthesizing {
-            panel = panel.child(
+        if state.key_editor_open {
+            let mut key_card = div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .p(px(8.))
+                .rounded(px(8.))
+                .bg(ctl_bg)
+                .border_1()
+                .border_color(line);
+            if let Some(input) = &state.key_input {
+                input.update(cx, |s, cx| s.set_disabled(state.saving_key, cx));
+                key_card = key_card.child(
+                    ui::TextInput::plain(&theme, "ai-voice-key-input", input)
+                        .height(px(28.))
+                        .text_size(px(12.)),
+                );
+            }
+            if state.provider_id == "custom" {
+                if let Some(input) = &state.base_url_input {
+                    input.update(cx, |s, cx| {
+                        s.set_placeholder("http://127.0.0.1:8880/v1");
+                        s.set_disabled(state.saving_key, cx);
+                    });
+                    key_card = key_card.child(
+                        ui::TextInput::plain(&theme, "ai-voice-base-url-input", input)
+                            .height(px(28.))
+                            .text_size(px(12.)),
+                    );
+                }
+                if let Some(input) = &state.model_input {
+                    input.update(cx, |s, cx| {
+                        s.set_placeholder("tts-1");
+                        s.set_disabled(state.saving_key, cx);
+                    });
+                    key_card = key_card.child(
+                        ui::TextInput::plain(&theme, "ai-voice-model-input", input)
+                            .height(px(28.))
+                            .text_size(px(12.)),
+                    );
+                }
+            }
+            let mut key_actions = div().flex().gap(px(6.)).child(
+                ui::EditorButton::plain(&theme, "ai-voice-key-save")
+                    .filled(&theme)
+                    .grow()
+                    .height(px(28.))
+                    .text_size(px(12.))
+                    .label(if state.saving_key {
+                        tr::editor::ai_voice::key_saving()
+                    } else {
+                        tr::editor::ai_voice::key_save()
+                    })
+                    .disabled(state.saving_key)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.save_ai_voice_provider_settings(window, cx);
+                    })),
+            );
+            if let Some(url) = spec.key_url {
+                key_actions = key_actions.child(
+                    ui::EditorButton::plain(&theme, "ai-voice-get-key")
+                        .outlined(&theme)
+                        .height(px(28.))
+                        .text_size(px(12.))
+                        .left_icon("icons/arrow-up-right.svg")
+                        .icon_size(px(11.))
+                        .label(tr::settings::ai::get_key())
+                        .on_click(move |_, _, cx| cx.open_url(url)),
+                );
+            }
+            key_card = key_card.child(key_actions);
+            if let Some(notice) = &state.key_notice {
+                let (text, color) = match notice {
+                    Ok(message) => (*message, text_2),
+                    Err(message) => (message.as_str(), Hsla::from(theme.red_11)),
+                };
+                key_card = key_card.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(color)
+                        .child(text.to_string()),
+                );
+            }
+            header_zone = header_zone.child(key_card);
+        }
+
+        if let Some(error) = &state.error {
+            header_zone = header_zone.child(
                 div()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(8.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(7.))
+                    .bg(Hsla::from(theme.red_3))
+                    .border_1()
+                    .border_color(Hsla::from(theme.red_9).opacity(0.45))
+                    .text_size(px(11.))
+                    .text_color(Hsla::from(theme.red_11))
+                    .child(error.clone()),
+            );
+        } else if needs_update && !synthesizing {
+            header_zone = header_zone.child(
+                div()
+                    .px(px(8.))
+                    .py(px(5.))
+                    .rounded(px(7.))
                     .bg(Hsla::from(theme.amber_3))
                     .border_1()
                     .border_color(Hsla::from(theme.amber_6).opacity(0.5))
-                    .text_size(px(12.))
+                    .text_size(px(11.))
                     .text_color(Hsla::from(theme.amber_11))
                     .child(tr::editor::ai_voice::out_of_sync_hint()),
             );
         }
 
-        let key_ready = credential_is_ready(state);
-        if state.credential == CredentialState::Missing && !key_ready {
-            let mut key_card = div()
+        if has_captions && has_translations {
+            header_zone = header_zone.child(
+                ui::SegmentedControl::editor(
+                    &theme,
+                    "ai-voice-script-source",
+                    vec![
+                        ui::SegmentOption::new(
+                            tr::editor::ai_voice::source_original(),
+                            !state.use_translated,
+                        ),
+                        ui::SegmentOption::new(
+                            tr::editor::ai_voice::source_translated(),
+                            state.use_translated,
+                        ),
+                    ],
+                )
+                .stretch()
+                .text_size(px(11.))
+                .item_height(px(24.))
+                .on_select(cx.listener(|this, index: &usize, _, cx| {
+                    this.sidebar.ai_voice.use_translated = *index == 1;
+                    this.invalidate_sidebar(cx);
+                })),
+            );
+        }
+
+        let filters = [
+            (VoiceFilter::All, tr::editor::ai_voice::filter_all()),
+            (VoiceFilter::Female, tr::editor::ai_voice::filter_female()),
+            (VoiceFilter::Male, tr::editor::ai_voice::filter_male()),
+            (VoiceFilter::English, tr::editor::ai_voice::filter_english()),
+        ];
+        header_zone = header_zone.child(
+            ui::SegmentedControl::editor(
+                &theme,
+                "ai-voice-filter",
+                filters
+                    .iter()
+                    .map(|(filter, label)| ui::SegmentOption::new(*label, state.filter == *filter))
+                    .collect(),
+            )
+            .stretch()
+            .text_size(px(12.))
+            .item_height(px(26.))
+            .on_select(cx.listener(move |this, index: &usize, _, cx| {
+                if let Some((filter, _)) = filters.get(*index) {
+                    this.sidebar.ai_voice.filter = *filter;
+                    this.invalidate_sidebar(cx);
+                }
+            })),
+        );
+
+        let mut list_zone = div()
+            .id("ai-voice-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(12.))
+            .py(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(3.));
+
+        let ai_tracks: Vec<(usize, String, bool)> = self
+            .project
+            .timeline
+            .as_ref()
+            .map(|timeline| {
+                timeline
+                    .audio_segments
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, seg)| is_ai_voice_path(&seg.path))
+                    .map(|(index, seg)| {
+                        let name = seg
+                            .name
+                            .clone()
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or_else(|| tr::editor::ai_voice::title().to_string());
+                        (index, name, seg.enabled)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !ai_tracks.is_empty() {
+            let mut tracks_card = div()
+                .mb(px(4.))
+                .p(px(8.))
+                .rounded(px(8.))
+                .bg(ctl_bg.opacity(0.65))
+                .border_1()
+                .border_color(line)
                 .flex()
                 .flex_col()
-                .gap(px(8.))
-                .p(px(10.))
-                .rounded(px(8.))
-                .bg(Hsla::from(theme.editor.ctl))
-                .border_1()
-                .border_color(card_border)
+                .gap(px(4.))
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(Hsla::from(theme.editor.text_2))
-                        .child(tr::editor::ai_voice::key_setup_hint()),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text_2)
+                                .child(tr::editor::ai_voice::tracks_label()),
+                        )
+                        .when(has_active, |row| {
+                            row.child(
+                                ui::EditorButton::plain(&theme, "ai-voice-restore-top")
+                                    .outlined(&theme)
+                                    .height(px(22.))
+                                    .padding_x(px(8.))
+                                    .text_size(px(11.))
+                                    .left_icon("icons/rotate-ccw.svg")
+                                    .icon_size(px(11.))
+                                    .label(tr::editor::ai_voice::restore_original())
+                                    .disabled(synthesizing)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.restore_original_voice(window, cx);
+                                    })),
+                            )
+                        }),
                 );
-            if let Some(input) = &state.key_input {
-                input.update(cx, |state_input, cx| {
-                    state_input.set_disabled(state.saving_key, cx)
-                });
-                key_card = key_card.child(
-                    ui::TextInput::plain(&theme, "ai-voice-key-input", input)
-                        .height(px(32.))
-                        .text_size(px(12.)),
-                );
-            }
-            key_card = key_card.child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(
-                        ui::EditorButton::plain(&theme, "ai-voice-key-save")
-                            .filled(&theme)
-                            .grow()
-                            .height(px(30.))
-                            .label(if state.saving_key {
-                                tr::editor::ai_voice::key_saving()
-                            } else {
-                                tr::editor::ai_voice::key_save()
-                            })
-                            .disabled(state.saving_key)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.save_ai_voice_key(window, cx);
-                            })),
-                    )
-                    .child(
-                        ui::EditorButton::plain(&theme, "ai-voice-open-settings")
-                            .outlined(&theme)
-                            .height(px(30.))
-                            .left_icon("icons/arrow-up-right.svg")
-                            .icon_size(px(12.))
-                            .label(tr::editor::ai_voice::open_speech_settings())
-                            .on_click(|_, _, cx| {
-                                cx.defer(|cx| {
-                                    crate::app_windows::open_ai_settings(
-                                        crate::settings_ai::AiTab::Narration,
-                                        cx,
-                                    )
-                                });
-                            }),
-                    ),
-            );
-            if let Some(notice) = &state.key_notice {
-                let (text, color) = match notice {
-                    Ok(message) => (*message, Hsla::from(theme.gray_11)),
-                    Err(message) => (message.as_str(), Hsla::from(theme.red_11)),
-                };
-                key_card = key_card.child(
+            for (index, name, enabled) in ai_tracks {
+                tracks_card = tracks_card.child(
                     div()
-                        .text_size(px(12.))
-                        .text_color(color)
-                        .child(text.to_string()),
+                        .id(SharedString::from(format!("ai-voice-track-toggle-{index}")))
+                        .h(px(30.))
+                        .px(px(8.))
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .bg(if enabled {
+                            accent.opacity(0.12)
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .border_1()
+                        .border_color(if enabled {
+                            accent.opacity(0.45)
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .when(!synthesizing, |row| {
+                            row.cursor_pointer()
+                                .when(!enabled, |row| {
+                                    row.hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.toggle_ai_voice_track_active(index, window, cx);
+                                }))
+                        })
+                        .child(
+                            svg()
+                                .path(if enabled {
+                                    "icons/volume-2.svg"
+                                } else {
+                                    "icons/volume-x.svg"
+                                })
+                                .size(px(13.))
+                                .flex_none()
+                                .text_color(if enabled { accent } else { text_2 }),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .text_color(if enabled { text_1 } else { text_2 })
+                                .truncate()
+                                .child(name),
+                        ),
                 );
             }
-            panel = panel.child(key_card);
-        } else if let Some(Ok(saved_msg)) = &state.key_notice {
-            panel = panel.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .text_color(Hsla::from(theme.gray_11))
-                    .child(
-                        svg()
-                            .path("icons/check.svg")
-                            .size(px(12.))
-                            .text_color(accent),
-                    )
-                    .child(*saved_msg),
-            );
+            list_zone = list_zone.child(tracks_card);
         }
 
         if !has_captions {
@@ -1855,11 +2566,11 @@ impl EditorWindow {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .p(px(10.))
+                .p(px(12.))
                 .rounded(px(8.))
-                .bg(Hsla::from(theme.editor.ctl))
+                .bg(ctl_bg)
                 .border_1()
-                .border_color(card_border);
+                .border_color(line);
             if trans_snapshot.generating {
                 empty_card = empty_card.child(
                     div()
@@ -1878,7 +2589,7 @@ impl EditorWindow {
                         .child(
                             div()
                                 .text_size(px(12.))
-                                .text_color(Hsla::from(theme.editor.text_2))
+                                .text_color(text_2)
                                 .child(tr::editor::ai_voice::transcribing_wait()),
                         ),
                 );
@@ -1886,7 +2597,7 @@ impl EditorWindow {
                 empty_card = empty_card.child(
                     div()
                         .text_size(px(12.))
-                        .text_color(Hsla::from(theme.editor.text_2))
+                        .text_color(text_2)
                         .child(tr::editor::ai_voice::need_captions_hint()),
                 );
                 let model = self.selected_caption_model();
@@ -1895,7 +2606,7 @@ impl EditorWindow {
                     empty_card = empty_card.child(
                         ui::EditorButton::plain(&theme, "ai-voice-transcribe-first")
                             .filled(&theme)
-                            .height(px(32.))
+                            .height(px(30.))
                             .left_icon("icons/captions.svg")
                             .icon_size(px(13.))
                             .label(tr::editor::ai_voice::transcribe_now())
@@ -1908,7 +2619,7 @@ impl EditorWindow {
                 empty_card = empty_card.child(
                     ui::EditorButton::plain(&theme, "ai-voice-go-captions")
                         .outlined(&theme)
-                        .height(px(30.))
+                        .height(px(28.))
                         .left_icon("icons/settings-2.svg")
                         .icon_size(px(13.))
                         .label(tr::editor::ai_voice::open_captions_tab())
@@ -1921,212 +2632,223 @@ impl EditorWindow {
                         })),
                 );
             }
-            panel = panel.child(empty_card);
-        } else {
-            let duration_secs = utterances
-                .last()
-                .map(|last| (last.slot_end - utterances[0].start).max(0.0))
-                .unwrap_or(0.0);
-            panel = panel.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .text_size(px(12.))
-                    .text_color(Hsla::from(theme.editor.text_2))
-                    .child(tr::editor::ai_voice::source_summary(
-                        utterances.len(),
-                        workbench_time(duration_secs),
-                    )),
-            );
-            if has_translations {
-                panel = panel.child(
-                    ui::Field::inline(&theme, tr::editor::ai_voice::source_text_label()).child(
-                        ui::SegmentedControl::editor(
-                            &theme,
-                            "ai-voice-script-source",
-                            vec![
-                                ui::SegmentOption::new(
-                                    tr::editor::ai_voice::source_original(),
-                                    !state.use_translated,
-                                ),
-                                ui::SegmentOption::new(
-                                    tr::editor::ai_voice::source_translated(),
-                                    state.use_translated,
-                                ),
-                            ],
-                        )
-                        .text_size(px(12.))
-                        .item_height(px(26.))
-                        .on_select(cx.listener(
-                            |this, index: &usize, _, cx| {
-                                this.sidebar.ai_voice.use_translated = *index == 1;
-                                this.invalidate_sidebar(cx);
-                            },
-                        )),
-                    ),
-                );
-            }
+            list_zone = list_zone.child(empty_card);
         }
 
-        let filters = [
-            (VoiceFilter::All, tr::editor::ai_voice::filter_all()),
-            (VoiceFilter::Female, tr::editor::ai_voice::filter_female()),
-            (VoiceFilter::Male, tr::editor::ai_voice::filter_male()),
-            (VoiceFilter::English, tr::editor::ai_voice::filter_english()),
-        ];
-        panel = panel.child(
-            ui::SegmentedControl::editor(
-                &theme,
-                "ai-voice-filter",
-                filters
-                    .iter()
-                    .map(|(filter, label)| ui::SegmentOption::new(*label, state.filter == *filter))
-                    .collect(),
-            )
-            .stretch()
-            .text_size(px(12.))
-            .item_height(px(28.))
-            .on_select(cx.listener(move |this, index: &usize, _, cx| {
-                if let Some((filter, _)) = filters.get(*index) {
-                    this.sidebar.ai_voice.filter = *filter;
-                    this.invalidate_sidebar(cx);
-                }
-            })),
-        );
-
-        let mut list = div()
-            .id("ai-voice-list")
-            .max_h(px(240.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(4.));
-
-        if state.filter == VoiceFilter::All {
-            let custom_entry = state.custom_voice.clone().or_else(|| {
-                speech::voice_preset(&state.selected_speaker)
-                    .is_none()
-                    .then(|| (state.resource_id.clone(), state.selected_speaker.clone()))
-            });
-            if let Some((custom_res, custom_spk)) = custom_entry {
-                let selected =
-                    state.selected_speaker == custom_spk && state.resource_id == custom_res;
-                list = list.child(self.render_ai_voice_row(
-                    VoiceRow {
-                        resource_id: &custom_res,
-                        speaker_id: &custom_spk,
-                        name: &custom_spk,
-                        tag: tr::editor::ai_voice::custom_voice_tag(),
-                        selected,
-                        synthesizing,
-                    },
-                    cx,
-                ));
-            }
-        }
-        for preset in speech::VOICE_PRESETS
+        for voice in spec
+            .voices
             .iter()
-            .filter(|preset| matches_filter(preset, state.filter))
+            .filter(|voice| matches_filter(voice, state.filter))
         {
-            let selected =
-                state.selected_speaker == preset.id && state.resource_id == speech::MODEL;
-            list = list.child(self.render_ai_voice_row(
+            let selected = state.selected_speaker == voice.id;
+            list_zone = list_zone.child(self.render_ai_voice_row(
                 VoiceRow {
-                    resource_id: speech::MODEL,
-                    speaker_id: preset.id,
-                    name: preset.name,
-                    tag: voice_tag(preset.id),
+                    speaker_id: voice.id,
+                    name: voice.name,
+                    tag: voice_tag(spec.id, voice),
                     selected,
                     synthesizing,
                 },
                 cx,
             ));
         }
-        panel = panel.child(list);
 
-        panel = panel.child(
-            ui::Field::stacked(&theme, tr::editor::ai_voice::speed_label()).child(
-                ui::SegmentedControl::editor(
-                    &theme,
-                    "ai-voice-speed",
-                    SPEED_PRESETS
-                        .iter()
-                        .map(|(rate, label)| {
-                            ui::SegmentOption::new(*label, state.speech_rate == *rate)
-                                .disabled(synthesizing)
-                        })
-                        .collect(),
-                )
-                .stretch()
-                .text_size(px(12.))
-                .item_height(px(28.))
-                .on_select(cx.listener(|this, index: &usize, _, cx| {
-                    if let Some(&(rate, _)) = SPEED_PRESETS.get(*index) {
-                        this.sidebar.ai_voice.speech_rate = rate;
-                        this.sidebar.ai_voice.stop_audition();
+        let mut custom_box = div()
+            .mt(px(4.))
+            .p(px(6.))
+            .rounded(px(8.))
+            .bg(ctl_bg.opacity(0.6))
+            .border_1()
+            .border_color(line)
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .id("ai-voice-custom-toggle")
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(11.))
+                    .text_color(text_2)
+                    .hover(|style| style.text_color(text_1))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.ensure_ai_voice_inputs(window, cx);
+                        this.sidebar.ai_voice.custom_voice_open =
+                            !this.sidebar.ai_voice.custom_voice_open;
                         this.invalidate_sidebar(cx);
-                    }
-                })),
-            ),
-        );
+                    }))
+                    .child(tr::editor::ai_voice::custom_voice_tag())
+                    .child(
+                        svg()
+                            .path(if state.custom_voice_open {
+                                "icons/chevron-up.svg"
+                            } else {
+                                "icons/chevron-down.svg"
+                            })
+                            .size(px(11.))
+                            .text_color(text_2),
+                    ),
+            );
+        if state.custom_voice_open
+            && let Some(input) = &state.custom_voice_input
+        {
+            let current_custom = input.read(cx).text().trim().to_string();
+            let preview_id = if current_custom.is_empty() {
+                state.selected_speaker.clone()
+            } else {
+                current_custom.clone()
+            };
+            custom_box = custom_box.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            ui::TextInput::plain(&theme, "ai-voice-custom-input", input)
+                                .height(px(26.))
+                                .text_size(px(12.)),
+                        ),
+                    )
+                    .child(
+                        ui::EditorButton::plain(&theme, "ai-voice-custom-use")
+                            .outlined(&theme)
+                            .height(px(26.))
+                            .padding_x(px(8.))
+                            .text_size(px(11.))
+                            .label(tr::editor::ai_voice::custom_voice_apply())
+                            .disabled(synthesizing || current_custom.is_empty())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let typed = this
+                                    .sidebar
+                                    .ai_voice
+                                    .custom_voice_input
+                                    .as_ref()
+                                    .map(|i| i.read(cx).text().trim().to_string())
+                                    .unwrap_or_default();
+                                if !typed.is_empty() {
+                                    this.toggle_ai_voice_audition(typed, window, cx);
+                                } else if !preview_id.is_empty() {
+                                    this.toggle_ai_voice_audition(preview_id.clone(), window, cx);
+                                }
+                            })),
+                    ),
+            );
+        }
+        list_zone = list_zone.child(custom_box);
 
         let auto_fit = state.auto_fit;
         let mute_mic = state.mute_original_mic;
-        panel = panel
+        let mut footer_zone = div()
+            .flex_none()
+            .px(px(16.))
+            .pt(px(10.))
+            .pb(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .border_t_1()
+            .border_color(line)
+            .bg(Hsla::from(theme.editor.card))
             .child(
                 div()
-                    .id("ai-voice-auto-fit-row")
-                    .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
-                    .tooltip(move |_, cx| {
-                        ui::Tooltip::new(&theme, tr::editor::ai_voice::auto_fit_tooltip()).view(cx)
-                    })
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
                     .child(
-                        ui::Field::inline(&theme, tr::editor::ai_voice::auto_fit_label()).value(
-                            ui::Toggle::plain(&theme, "ai-voice-auto-fit", auto_fit)
-                                .disabled(&theme, synthesizing)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sidebar.ai_voice.auto_fit =
-                                        !this.sidebar.ai_voice.auto_fit;
-                                    this.invalidate_sidebar(cx);
-                                }))
-                                .into_any_element(),
+                        div()
+                            .flex_none()
+                            .text_size(px(11.))
+                            .text_color(text_2)
+                            .child(tr::editor::ai_voice::speed_label()),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            ui::SegmentedControl::editor(
+                                &theme,
+                                "ai-voice-speed",
+                                SPEED_PRESETS
+                                    .iter()
+                                    .map(|(rate, label)| {
+                                        ui::SegmentOption::new(*label, state.speech_rate == *rate)
+                                            .disabled(synthesizing)
+                                    })
+                                    .collect(),
+                            )
+                            .stretch()
+                            .text_size(px(11.))
+                            .item_height(px(24.))
+                            .on_select(cx.listener(
+                                |this, index: &usize, _, cx| {
+                                    if let Some(&(rate, _)) = SPEED_PRESETS.get(*index) {
+                                        this.sidebar.ai_voice.speech_rate = rate;
+                                        this.sidebar.ai_voice.stop_audition();
+                                        this.invalidate_sidebar(cx);
+                                    }
+                                },
+                            )),
                         ),
                     ),
             )
-            .when(
-                self.summary().is_some_and(|summary| summary.has_microphone),
-                |column| {
-                    column.child(
-                        ui::Field::inline(&theme, tr::editor::ai_voice::mute_mic_label()).value(
-                            ui::Toggle::plain(&theme, "ai-voice-mute-mic", mute_mic)
-                                .disabled(&theme, synthesizing)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sidebar.ai_voice.mute_original_mic =
-                                        !this.sidebar.ai_voice.mute_original_mic;
-                                    this.invalidate_sidebar(cx);
-                                }))
-                                .into_any_element(),
-                        ),
-                    )
-                },
-            );
-
-        if let Some(error) = &state.error {
-            panel = panel.child(
+            .child(
                 div()
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(8.))
-                    .bg(Hsla::from(theme.red_3))
-                    .border_1()
-                    .border_color(Hsla::from(theme.red_9).opacity(0.45))
-                    .text_size(px(12.))
-                    .text_color(Hsla::from(theme.red_11))
-                    .child(error.clone()),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .id("ai-voice-auto-fit-row")
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .tooltip_show_delay(ui::TOOLTIP_SHOW_DELAY)
+                            .tooltip(move |_, cx| {
+                                ui::Tooltip::new(&theme, tr::editor::ai_voice::auto_fit_tooltip())
+                                    .view(cx)
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(text_2)
+                                    .child(tr::editor::ai_voice::auto_fit_short()),
+                            )
+                            .child(
+                                ui::Toggle::plain(&theme, "ai-voice-auto-fit", auto_fit)
+                                    .disabled(&theme, synthesizing)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sidebar.ai_voice.auto_fit =
+                                            !this.sidebar.ai_voice.auto_fit;
+                                        this.invalidate_sidebar(cx);
+                                    })),
+                            ),
+                    )
+                    .when(has_microphone, |row| {
+                        row.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(text_2)
+                                        .child(tr::editor::ai_voice::mute_mic_short()),
+                                )
+                                .child(
+                                    ui::Toggle::plain(&theme, "ai-voice-mute-mic", mute_mic)
+                                        .disabled(&theme, synthesizing)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.sidebar.ai_voice.mute_original_mic =
+                                                !this.sidebar.ai_voice.mute_original_mic;
+                                            this.invalidate_sidebar(cx);
+                                        })),
+                                ),
+                        )
+                    }),
             );
-        }
 
         if let Some(progress) = &state.synthesis {
             let fraction = if progress.total == 0 {
@@ -2134,16 +2856,16 @@ impl EditorWindow {
             } else {
                 progress.done as f32 / progress.total as f32
             };
-            panel = panel.child(
+            footer_zone = footer_zone.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.))
-                    .p(px(10.))
+                    .gap(px(6.))
+                    .p(px(8.))
                     .rounded(px(8.))
-                    .bg(Hsla::from(theme.editor.ctl))
+                    .bg(ctl_bg)
                     .border_1()
-                    .border_color(card_border)
+                    .border_color(line)
                     .child(
                         div()
                             .flex()
@@ -2154,11 +2876,11 @@ impl EditorWindow {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.))
+                                    .gap(px(6.))
                                     .min_w_0()
                                     .child(
                                         ui::CircularProgress::new(
-                                            px(14.),
+                                            px(13.),
                                             px(2.),
                                             Hsla::from(theme.editor.ctl_active),
                                             accent,
@@ -2168,7 +2890,7 @@ impl EditorWindow {
                                     .child(
                                         div()
                                             .text_size(px(12.))
-                                            .text_color(Hsla::from(theme.editor.text_1))
+                                            .text_color(text_1)
                                             .truncate()
                                             .child(tr::editor::ai_voice::progress_status(
                                                 progress.done,
@@ -2179,8 +2901,8 @@ impl EditorWindow {
                             .child(
                                 ui::EditorButton::plain(&theme, "ai-voice-cancel")
                                     .outlined(&theme)
-                                    .height(px(26.))
-                                    .text_size(px(12.))
+                                    .height(px(24.))
+                                    .text_size(px(11.))
                                     .label(tr::common::cancel())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.sidebar.ai_voice.cancel_synthesis();
@@ -2191,7 +2913,7 @@ impl EditorWindow {
                     .child(
                         div()
                             .w_full()
-                            .h(px(5.))
+                            .h(px(4.))
                             .rounded_full()
                             .overflow_hidden()
                             .bg(Hsla::from(theme.editor.ctl_active))
@@ -2205,51 +2927,94 @@ impl EditorWindow {
                     ),
             );
         } else {
-            let can_generate = has_captions && key_ready && self.busy_reason().is_none();
-            let primary_label = if has_active {
-                tr::editor::ai_voice::apply_update()
+            let can_generate = has_captions && self.busy_reason().is_none();
+            let has_matching_track = find_matching_ai_voice_index(
+                &self.project,
+                &state.provider_id,
+                &state.selected_speaker,
+            )
+            .is_some();
+            let action_row = if has_matching_track {
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(
+                        ui::EditorButton::plain(&theme, "ai-voice-update-current")
+                            .filled(&theme)
+                            .grow()
+                            .height(px(36.))
+                            .left_icon("icons/refresh-cw.svg")
+                            .icon_size(px(13.))
+                            .label(tr::editor::ai_voice::apply_update())
+                            .disabled(!can_generate)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_ai_voice_synthesis(
+                                    ApplyMode::UpdateCurrentTrack,
+                                    window,
+                                    cx,
+                                );
+                            })),
+                    )
+                    .child(
+                        ui::EditorButton::plain(&theme, "ai-voice-apply-new")
+                            .outlined(&theme)
+                            .grow()
+                            .height(px(36.))
+                            .left_icon("icons/plus.svg")
+                            .icon_size(px(13.))
+                            .label(tr::editor::ai_voice::apply_new_track())
+                            .disabled(!can_generate)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.start_ai_voice_synthesis(ApplyMode::NewTrack, window, cx);
+                            })),
+                    )
             } else {
-                tr::editor::ai_voice::apply_replace()
-            };
-            let mut action_row = div().flex().gap(px(8.)).child(
-                ui::EditorButton::plain(&theme, "ai-voice-apply")
-                    .filled(&theme)
-                    .grow()
-                    .height(px(36.))
-                    .left_icon(if has_active {
-                        "icons/refresh-cw.svg"
-                    } else {
-                        "icons/volume-2.svg"
-                    })
-                    .icon_size(px(14.))
-                    .label(primary_label)
-                    .disabled(!can_generate)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.start_ai_voice_synthesis(window, cx);
-                    })),
-            );
-            if has_active {
-                action_row = action_row.child(
-                    ui::EditorButton::plain(&theme, "ai-voice-restore")
-                        .outlined(&theme)
+                let mut row = div().flex().gap(px(8.)).child(
+                    ui::EditorButton::plain(&theme, "ai-voice-apply")
+                        .filled(&theme)
+                        .grow()
                         .height(px(36.))
-                        .left_icon("icons/rotate-ccw.svg")
-                        .icon_size(px(13.))
-                        .label(tr::editor::ai_voice::restore_original())
+                        .left_icon("icons/volume-2.svg")
+                        .icon_size(px(14.))
+                        .label(tr::editor::ai_voice::apply_replace())
+                        .disabled(!can_generate)
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.restore_original_voice(window, cx);
+                            this.start_ai_voice_synthesis(ApplyMode::NewTrack, window, cx);
                         })),
                 );
-            }
-            panel = panel.child(action_row);
+                if has_active {
+                    row = row.child(
+                        ui::EditorButton::plain(&theme, "ai-voice-restore")
+                            .outlined(&theme)
+                            .height(px(36.))
+                            .left_icon("icons/rotate-ccw.svg")
+                            .icon_size(px(13.))
+                            .label(tr::editor::ai_voice::restore_original())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.restore_original_voice(window, cx);
+                            })),
+                    );
+                }
+                row
+            };
+            footer_zone = footer_zone.child(action_row);
         }
 
-        panel.into_any_element()
+        div()
+            .id("ai-voice-panel")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .h_full()
+            .child(header_zone)
+            .child(list_zone)
+            .child(footer_zone)
+            .into_any_element()
     }
 
     fn render_ai_voice_row(&self, row: VoiceRow<'_>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let VoiceRow {
-            resource_id,
             speaker_id,
             name,
             tag,
@@ -2258,25 +3023,21 @@ impl EditorWindow {
         } = row;
         let theme = self.theme;
         let accent = Hsla::from(theme.editor.accent);
-        let audition = self
-            .sidebar
-            .ai_voice
-            .audition
-            .as_ref()
-            .filter(|handle| handle.speaker == speaker_id);
+        let audition = self.sidebar.ai_voice.audition.as_ref().filter(|handle| {
+            handle.provider_id == self.sidebar.ai_voice.provider_id && handle.speaker == speaker_id
+        });
         let is_loading = audition.is_some_and(|handle| handle.loading);
         let is_playing = audition.is_some_and(|handle| !handle.loading);
-        let key_ready = credential_is_ready(&self.sidebar.ai_voice);
+        let key_ready = self.sidebar.ai_voice.is_ready();
         let row_id = SharedString::from(format!("ai-voice-row-{speaker_id}"));
         let play_id = SharedString::from(format!("ai-voice-play-{speaker_id}"));
-        let resource_for_row = resource_id.to_string();
         let speaker_for_row = speaker_id.to_string();
         let speaker_for_play = speaker_id.to_string();
 
         let play_control = div()
             .id(play_id)
             .flex_none()
-            .size(px(30.))
+            .size(px(28.))
             .rounded_full()
             .flex()
             .items_center()
@@ -2304,7 +3065,7 @@ impl EditorWindow {
                 )
                 .view(cx)
             })
-            .when(key_ready && !synthesizing, |btn| {
+            .when(!synthesizing, |btn| {
                 btn.cursor_pointer()
                     .when(!is_playing && !is_loading, |btn| {
                         btn.hover(|style| style.bg(Hsla::from(theme.editor.ctl_active)))
@@ -2314,10 +3075,11 @@ impl EditorWindow {
                         this.toggle_ai_voice_audition(speaker_for_play.clone(), window, cx);
                     }))
             })
-            .when(!key_ready || synthesizing, |btn| btn.opacity(0.45))
+            .when(synthesizing, |btn| btn.opacity(0.45))
+            .when(!synthesizing && !key_ready, |btn| btn.opacity(0.72))
             .child(if is_loading {
                 ui::CircularProgress::new(
-                    px(14.),
+                    px(12.),
                     px(2.),
                     gpui::white().opacity(0.35),
                     gpui::white(),
@@ -2331,7 +3093,7 @@ impl EditorWindow {
                     } else {
                         "icons/play.svg"
                     })
-                    .size(px(11.))
+                    .size(px(10.))
                     .text_color(if is_playing {
                         Hsla::from(gpui::rgb(0xffffff))
                     } else {
@@ -2343,22 +3105,22 @@ impl EditorWindow {
         div()
             .id(row_id)
             .flex_none()
-            .h(px(46.))
+            .h(px(40.))
             .px(px(8.))
             .rounded(px(8.))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .border_1()
             .border_color(if selected {
                 accent.opacity(0.55)
             } else {
-                Hsla::from(gpui::transparent_black())
+                gpui::transparent_black()
             })
             .bg(if selected {
                 accent.opacity(0.10)
             } else {
-                Hsla::from(gpui::transparent_black())
+                gpui::transparent_black()
             })
             .when(!synthesizing, |row| {
                 row.cursor_pointer()
@@ -2366,7 +3128,6 @@ impl EditorWindow {
                         row.hover(|style| style.bg(Hsla::from(theme.editor.ctl_hover)))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sidebar.ai_voice.resource_id = resource_for_row.clone();
                         this.sidebar.ai_voice.selected_speaker = speaker_for_row.clone();
                         this.sidebar.ai_voice.error = None;
                         this.invalidate_sidebar(cx);
@@ -2382,7 +3143,7 @@ impl EditorWindow {
                     .gap(px(1.))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(Hsla::from(theme.editor.text_1))
                             .truncate()
@@ -2390,7 +3151,7 @@ impl EditorWindow {
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(10.))
                             .text_color(Hsla::from(theme.editor.text_2))
                             .truncate()
                             .child(tag),
@@ -2399,7 +3160,7 @@ impl EditorWindow {
             .child(
                 div()
                     .flex_none()
-                    .size(px(20.))
+                    .size(px(16.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2407,7 +3168,7 @@ impl EditorWindow {
                         slot.child(
                             svg()
                                 .path("icons/check.svg")
-                                .size(px(14.))
+                                .size(px(13.))
                                 .text_color(accent),
                         )
                     }),
@@ -2446,25 +3207,34 @@ mod tests {
                 (2.0 * std::f64::consts::PI * freq_hz * t).sin() as f32 * amp
             })
             .collect();
-        f32_to_pcm_bytes(&samples)
+        tts_providers::f32_to_pcm_bytes(&samples)
     }
 
     #[test]
-    fn plan_utterances_merges_close_lines_and_respects_sentence_stops() {
+    fn plan_utterances_keeps_subtitles_aligned_and_only_merges_tiny_orphans() {
         let settings = CaptionSettings::default();
         let segments = vec![
-            caption("1", 1.0, 2.0, "大家好"),
-            caption("2", 2.1, 3.0, "欢迎来到灵录。"),
-            caption("3", 3.3, 4.0, "下面开始演示"),
-            caption("4", 5.0, 6.0, "这是第二段"),
+            caption("1", 1.00, 2.38, "大家好，我是向阳乔木"),
+            caption("2", 2.38, 4.38, "然后细品最近两天做了一个功能的更新"),
+            caption("3", 4.99, 6.80, "我们增加了一个学习 agent"),
+            caption("4", 6.80, 7.57, "怎么理解呢？"),
+            caption("5", 7.57, 10.14, "这个 agent 可以你可以任意跟他提问"),
         ];
         let utterances = plan_utterances(&segments, &settings, false);
-        assert_eq!(utterances.len(), 3);
-        assert_eq!(utterances[0].text, "大家好欢迎来到灵录。");
-        assert_eq!(utterances[0].start, 1.0);
-        assert_eq!(utterances[0].slot_end, 3.0);
-        assert_eq!(utterances[1].text, "下面开始演示");
-        assert_eq!(utterances[2].text, "这是第二段");
+        assert_eq!(utterances.len(), 5);
+        assert_eq!(utterances[0].start, 1.00);
+        assert_eq!(utterances[1].start, 2.38);
+        assert_eq!(utterances[4].start, 7.57);
+
+        let with_orphan = vec![
+            caption("1", 1.00, 1.30, "大家好"),
+            caption("2", 1.30, 2.50, "欢迎来到灵录。"),
+            caption("3", 2.60, 4.00, "下面开始演示"),
+        ];
+        let merged = plan_utterances(&with_orphan, &settings, false);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].text, "大家好欢迎来到灵录。");
+        assert_eq!(merged[1].text, "下面开始演示");
     }
 
     #[test]
@@ -2534,23 +3304,6 @@ mod tests {
     }
 
     #[test]
-    fn wsola_stretch_shortens_audio_and_keeps_samples_finite() {
-        let raw = pcm_bytes_to_f32(&sine_pcm_bytes(1.0, 220.0, 0.4));
-        let stretched = wsola_stretch_mono_24k(&raw, 1.25);
-        let expected_len = (raw.len() as f64 / 1.25).round() as usize;
-        assert!((stretched.len() as isize - expected_len as isize).abs() <= 4);
-        assert!(
-            stretched
-                .iter()
-                .all(|sample| sample.is_finite() && sample.abs() <= 1.0)
-        );
-        let max_amp = stretched
-            .iter()
-            .fold(0.0_f32, |acc, &sample| acc.max(sample.abs()));
-        assert!(max_amp > 0.2);
-    }
-
-    #[test]
     fn assemble_master_track_prevents_overlap_and_computes_safe_gain() {
         let utterances = vec![
             Utterance {
@@ -2576,19 +3329,26 @@ mod tests {
     }
 
     #[test]
-    fn signature_and_cache_key_change_with_voice_parameters() {
+    fn signature_and_cache_key_change_with_provider_and_voice_parameters() {
         let utterances = vec![Utterance {
             start: 0.0,
             slot_end: 1.0,
             text: "测试".into(),
         }];
-        let base = speech::Settings::default();
-        let other = speech::Settings {
-            speaker: "zh_male_liufei_uranus_bigtts".into(),
-            ..base.clone()
+        let base = TtsConfig {
+            provider_id: "doubao".into(),
+            base_url: speech::RECOGNITION_ENDPOINT.into(),
+            model: speech::MODEL.into(),
+            speaker: speech::VOICE.into(),
+        };
+        let other_provider = TtsConfig {
+            provider_id: "mimo".into(),
+            base_url: "https://api.xiaomimimo.com/v1".into(),
+            model: "mimo-v2.5-tts".into(),
+            speaker: "冰糖".into(),
         };
         let sig_a = compute_signature(&base, 0, true, false, &utterances);
-        let sig_b = compute_signature(&other, 0, true, false, &utterances);
+        let sig_b = compute_signature(&other_provider, 0, true, false, &utterances);
         let sig_c = compute_signature(&base, 12, true, false, &utterances);
         let sig_d = compute_signature(&base, 0, false, false, &utterances);
         let sig_e = compute_signature(&base, 0, true, true, &utterances);
@@ -2597,12 +3357,15 @@ mod tests {
         assert_ne!(sig_a, sig_d);
         assert_ne!(sig_a, sig_e);
         assert_eq!(cache_key(&base, 0, "测试"), cache_key(&base, 0, "测试"));
-        assert_ne!(cache_key(&base, 0, "测试"), cache_key(&other, 0, "测试"));
+        assert_ne!(
+            cache_key(&base, 0, "测试"),
+            cache_key(&other_provider, 0, "测试")
+        );
         assert_ne!(cache_key(&base, 0, "测试"), cache_key(&base, 12, "测试"));
     }
 
     #[test]
-    fn apply_and_restore_preserve_original_mic_volume_and_other_audio_tracks() {
+    fn new_track_mutes_previous_ai_track_and_update_current_edits_in_place() {
         let mut project = ProjectConfiguration {
             timeline: Some(
                 serde_json::from_value(serde_json::json!({
@@ -2623,64 +3386,150 @@ mod tests {
         project.audio.mic_volume_db = -2.5;
         project.audio.system_volume_db = -4.0;
 
-        let lane_1 = apply_ai_voice_to_project(
+        let doubao_tag = voice_path_tag("doubao", speech::VOICE);
+        let mimo_tag = voice_path_tag("mimo", "冰糖");
+
+        let (lane_1, updated_1) = apply_ai_voice_to_project(
             &mut project,
-            "content/ai-voice/ai-voice-1.wav".into(),
-            "AI Voice · Vivi 2.0".into(),
-            1.0,
-            5.0,
-            3.0,
-            1,
-            speech::VOICE.into(),
-            "sig-1".into(),
-            true,
-            true,
+            ApplyAiVoice {
+                relative_path: format!("content/ai-voice/ai-voice-{doubao_tag}-1.wav"),
+                track_name: "AI 配音 · 豆包语音 · Vivi 2.0".into(),
+                start: 1.0,
+                duration: 5.0,
+                initial_gain_db: 3.0,
+                next_lane: 1,
+                provider_id: "doubao".into(),
+                speaker: speech::VOICE.into(),
+                signature: "sig-1".into(),
+                mute_original_mic: true,
+                has_microphone: true,
+                mode: ApplyMode::NewTrack,
+            },
         )
         .unwrap();
         assert_eq!(lane_1, 1);
+        assert!(!updated_1);
         assert_eq!(project.audio.mic_volume_db, MIC_MUTE_DB);
         assert_eq!(project.audio.replaced_mic_volume_db, Some(-2.5));
+        assert_eq!(project.audio.ai_voice_provider.as_deref(), Some("doubao"));
         assert_eq!(project.audio.system_volume_db, -4.0);
         assert!(!project.audio.mute);
         assert_eq!(project.timeline.as_ref().unwrap().audio_segments.len(), 2);
 
-        let lane_2 = apply_ai_voice_to_project(
+        let (lane_2, updated_2) = apply_ai_voice_to_project(
             &mut project,
-            "content/ai-voice/ai-voice-2.wav".into(),
-            "AI Voice · Tim".into(),
-            1.0,
-            5.5,
-            1.0,
-            2,
-            "en_male_tim_uranus_bigtts".into(),
-            "sig-2".into(),
-            true,
-            true,
+            ApplyAiVoice {
+                relative_path: format!("content/ai-voice/ai-voice-{mimo_tag}-2.wav"),
+                track_name: "AI 配音 · 小米 MiMo · 冰糖".into(),
+                start: 1.0,
+                duration: 5.5,
+                initial_gain_db: 1.0,
+                next_lane: 2,
+                provider_id: "mimo".into(),
+                speaker: "冰糖".into(),
+                signature: "sig-2".into(),
+                mute_original_mic: true,
+                has_microphone: true,
+                mode: ApplyMode::NewTrack,
+            },
         )
         .unwrap();
-        assert_eq!(lane_2, 1);
-        assert_eq!(project.audio.replaced_mic_volume_db, Some(-2.5));
-        assert_eq!(project.timeline.as_ref().unwrap().audio_segments.len(), 2);
-
-        let ai_segment = project
-            .timeline
-            .as_ref()
-            .unwrap()
-            .audio_segments
+        assert_eq!(lane_2, 2);
+        assert!(!updated_2);
+        let segs = &project.timeline.as_ref().unwrap().audio_segments;
+        assert_eq!(segs.len(), 3);
+        let bgm = segs
             .iter()
-            .find(|segment| is_ai_voice_path(&segment.path))
+            .find(|s| s.path == "assets/audio/bgm.mp3")
             .unwrap();
-        assert_eq!(ai_segment.volume_db, 3.0);
+        assert!(bgm.enabled);
+        let first_ai = segs.iter().find(|s| s.path.contains(&doubao_tag)).unwrap();
+        assert_eq!(first_ai.track, 1);
+        assert!(!first_ai.enabled);
+        let second_ai = segs.iter().find(|s| s.path.contains(&mimo_tag)).unwrap();
+        assert_eq!(second_ai.track, 2);
+        assert!(second_ai.enabled);
+
+        let (lane_3, updated_3) = apply_ai_voice_to_project(
+            &mut project,
+            ApplyAiVoice {
+                relative_path: format!("content/ai-voice/ai-voice-{doubao_tag}-3.wav"),
+                track_name: "AI 配音 · 豆包语音 · Vivi 2.0".into(),
+                start: 1.0,
+                duration: 5.2,
+                initial_gain_db: 0.0,
+                next_lane: 3,
+                provider_id: "doubao".into(),
+                speaker: speech::VOICE.into(),
+                signature: "sig-3".into(),
+                mute_original_mic: true,
+                has_microphone: true,
+                mode: ApplyMode::UpdateCurrentTrack,
+            },
+        )
+        .unwrap();
+        assert_eq!(lane_3, 1);
+        assert!(updated_3);
+        let segs = &project.timeline.as_ref().unwrap().audio_segments;
+        assert_eq!(segs.len(), 3);
+        let first_ai = segs.iter().find(|s| s.path.contains(&doubao_tag)).unwrap();
+        assert!(first_ai.enabled);
+        assert_eq!(first_ai.volume_db, 3.0);
+        let second_ai = segs.iter().find(|s| s.path.contains(&mimo_tag)).unwrap();
+        assert!(!second_ai.enabled);
 
         assert!(restore_original_voice_in_project(&mut project));
         assert_eq!(project.audio.mic_volume_db, -2.5);
         assert_eq!(project.audio.replaced_mic_volume_db, None);
-        assert_eq!(project.audio.ai_voice_speaker, None);
         assert_eq!(project.audio.ai_voice_signature, None);
-        let remaining = &project.timeline.as_ref().unwrap().audio_segments;
-        assert_eq!(remaining.len(), 1);
-        assert_eq!(remaining[0].path, "assets/audio/bgm.mp3");
+        let mimo_idx = {
+            let segs = &project.timeline.as_ref().unwrap().audio_segments;
+            assert_eq!(segs.len(), 3);
+            assert!(
+                segs.iter()
+                    .find(|s| s.path == "assets/audio/bgm.mp3")
+                    .unwrap()
+                    .enabled
+            );
+            assert!(
+                segs.iter()
+                    .filter(|s| is_ai_voice_path(&s.path))
+                    .all(|s| !s.enabled)
+            );
+            segs.iter()
+                .position(|s| s.path.contains(&mimo_tag))
+                .unwrap()
+        };
+        assert!(!project_has_ai_voice(&project));
+        assert!(project_has_any_ai_voice(&project));
         assert!(!restore_original_voice_in_project(&mut project));
+
+        let (solo_lane, solo_enabled) =
+            toggle_ai_voice_track_in_project(&mut project, mimo_idx, true, true).unwrap();
+        assert_eq!(solo_lane, 2);
+        assert!(solo_enabled);
+        assert_eq!(project.audio.mic_volume_db, MIC_MUTE_DB);
+        assert!(project_has_ai_voice(&project));
+        let segs = &project.timeline.as_ref().unwrap().audio_segments;
+        assert!(
+            segs.iter()
+                .find(|s| s.path.contains(&mimo_tag))
+                .unwrap()
+                .enabled
+        );
+        assert!(
+            !segs
+                .iter()
+                .find(|s| s.path.contains(&doubao_tag))
+                .unwrap()
+                .enabled
+        );
+
+        let (_, muted_again) =
+            toggle_ai_voice_track_in_project(&mut project, mimo_idx, true, true).unwrap();
+        assert!(!muted_again);
+        assert_eq!(project.audio.mic_volume_db, -2.5);
+        assert!(!project_has_ai_voice(&project));
     }
 
     #[test]
@@ -2697,20 +3546,25 @@ mod tests {
             ..Default::default()
         };
         project.audio.mic_volume_db = -2.5;
+        let doubao_tag = voice_path_tag("doubao", speech::VOICE);
 
         assert!(
             apply_ai_voice_to_project(
                 &mut project,
-                "content/ai-voice/ai-voice-1.wav".into(),
-                "AI Voice · Vivi 2.0".into(),
-                1.0,
-                4.0,
-                2.0,
-                0,
-                speech::VOICE.into(),
-                "sig-1".into(),
-                true,
-                true,
+                ApplyAiVoice {
+                    relative_path: format!("content/ai-voice/ai-voice-{doubao_tag}-1.wav"),
+                    track_name: "AI Voice · Vivi 2.0".into(),
+                    start: 1.0,
+                    duration: 4.0,
+                    initial_gain_db: 2.0,
+                    next_lane: 0,
+                    provider_id: "doubao".into(),
+                    speaker: speech::VOICE.into(),
+                    signature: "sig-1".into(),
+                    mute_original_mic: true,
+                    has_microphone: true,
+                    mode: ApplyMode::NewTrack,
+                },
             )
             .is_some()
         );
@@ -2720,42 +3574,24 @@ mod tests {
         assert!(
             apply_ai_voice_to_project(
                 &mut project,
-                "content/ai-voice/ai-voice-2.wav".into(),
-                "AI Voice · Vivi 2.0".into(),
-                1.0,
-                4.0,
-                2.0,
-                0,
-                speech::VOICE.into(),
-                "sig-2".into(),
-                false,
-                true,
+                ApplyAiVoice {
+                    relative_path: format!("content/ai-voice/ai-voice-{doubao_tag}-2.wav"),
+                    track_name: "AI Voice · Vivi 2.0".into(),
+                    start: 1.0,
+                    duration: 4.0,
+                    initial_gain_db: 2.0,
+                    next_lane: 0,
+                    provider_id: "doubao".into(),
+                    speaker: speech::VOICE.into(),
+                    signature: "sig-2".into(),
+                    mute_original_mic: false,
+                    has_microphone: true,
+                    mode: ApplyMode::UpdateCurrentTrack,
+                },
             )
             .is_some()
         );
         assert_eq!(project.audio.mic_volume_db, -2.5);
         assert_eq!(project.audio.replaced_mic_volume_db, None);
-        assert_eq!(project.timeline.as_ref().unwrap().audio_segments.len(), 1);
-    }
-
-    #[test]
-    fn custom_from_settings_detects_cloned_model_and_custom_speaker() {
-        assert_eq!(custom_from_settings(&speech::Settings::default()), None);
-        let cloned = speech::Settings {
-            resource_id: "seed-icl-2.0".into(),
-            speaker: speech::VOICE.into(),
-        };
-        assert_eq!(
-            custom_from_settings(&cloned),
-            Some(("seed-icl-2.0".into(), speech::VOICE.into()))
-        );
-        let custom_speaker = speech::Settings {
-            resource_id: speech::MODEL.into(),
-            speaker: "S_my_cloned_voice".into(),
-        };
-        assert_eq!(
-            custom_from_settings(&custom_speaker),
-            Some((speech::MODEL.into(), "S_my_cloned_voice".into()))
-        );
     }
 }

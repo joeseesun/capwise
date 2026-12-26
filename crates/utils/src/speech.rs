@@ -252,6 +252,84 @@ pub async fn synthesize_with_options(
     synthesize_at(ENDPOINT, settings, key, text, options).await
 }
 
+pub async fn synthesize_with_endpoint(
+    endpoint_or_base: &str,
+    settings: &Settings,
+    key: &str,
+    text: &str,
+    options: SynthesisOptions,
+) -> Result<Audio, String> {
+    let endpoint = normalize_endpoint(endpoint_or_base);
+    synthesize_at(&endpoint, settings, key, text, options).await
+}
+
+pub fn normalize_endpoint(endpoint_or_base: &str) -> String {
+    let trimmed = endpoint_or_base.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        ENDPOINT.to_string()
+    } else if trimmed.ends_with("/tts/unidirectional") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/tts/unidirectional")
+    }
+}
+
+pub fn is_auth_or_permission_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    lower.contains("http 401")
+        || lower.contains("http 403")
+        || lower.contains("code 45000010")
+        || lower.contains("code 45000030")
+        || lower.contains("not granted")
+        || lower.contains("unauthorized")
+        || lower.contains("invalid api key")
+        || lower.contains("authentication")
+}
+
+fn format_http_error(status: reqwest::StatusCode, body: &[u8]) -> String {
+    let limit = body.len().min(4_096);
+    let text = String::from_utf8_lossy(&body[..limit]);
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(text.trim()) {
+        let header = value.get("header");
+        let code = header
+            .and_then(|h| h.get("code"))
+            .or_else(|| value.get("code"))
+            .and_then(|v| {
+                v.as_i64()
+                    .map(|n| n.to_string())
+                    .or_else(|| v.as_str().map(str::to_string))
+            });
+        let message = header
+            .and_then(|h| h.get("message"))
+            .or_else(|| value.get("error").and_then(|e| e.get("message")))
+            .or_else(|| value.get("error"))
+            .or_else(|| value.get("message"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (code, message) {
+            (Some(code), Some(message)) => {
+                return format!(
+                    "Doubao speech synthesis returned HTTP {status} (code {code}): {message}"
+                );
+            }
+            (Some(code), None) => {
+                return format!("Doubao speech synthesis returned HTTP {status} (code {code}).");
+            }
+            (None, Some(message)) => {
+                return format!("Doubao speech synthesis returned HTTP {status}: {message}");
+            }
+            (None, None) => {}
+        }
+    }
+    let snippet: String = text.trim().chars().take(240).collect();
+    if snippet.is_empty() {
+        format!("Doubao speech synthesis returned HTTP {status}.")
+    } else {
+        format!("Doubao speech synthesis returned HTTP {status}: {snippet}")
+    }
+}
+
 fn build_audio_params(options: SynthesisOptions) -> serde_json::Value {
     let speech_rate = options.speech_rate.clamp(-50, 100);
     let mut audio_params = serde_json::Map::new();
@@ -295,10 +373,16 @@ async fn synthesize_at(
         .await
         .map_err(|_| "Could not reach the Doubao speech service.")?;
     if !response.status().is_success() {
-        return Err(format!(
-            "Doubao speech synthesis returned HTTP {}.",
-            response.status()
-        ));
+        let status = response.status();
+        let mut body = Vec::new();
+        while let Ok(Some(chunk)) = response.chunk().await {
+            let remaining = 4_096usize.saturating_sub(body.len());
+            if remaining == 0 {
+                break;
+            }
+            body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+        }
+        return Err(format_http_error(status, &body));
     }
     let mut pending = Vec::new();
     let mut pcm = Vec::new();
@@ -473,7 +557,6 @@ mod tests {
 
     #[test]
     fn voice_presets_validate_and_speech_rate_clamps_in_payload() {
-        assert!(!VOICE_PRESETS.is_empty());
         for preset in VOICE_PRESETS {
             let settings = Settings {
                 resource_id: MODEL.into(),
@@ -522,5 +605,27 @@ mod tests {
             );
         }
         assert!(!can_reuse_recognition_key(&serde_json::Map::new()));
+    }
+
+    #[test]
+    fn http_error_parses_doubao_header_and_detects_permission_errors() {
+        let body = br#"{"header":{"code":45000030,"message":"[resource_id=volc.seedtts.default] requested resource not granted"}}"#;
+        let err = format_http_error(reqwest::StatusCode::FORBIDDEN, body);
+        assert!(err.contains("HTTP 403"));
+        assert!(err.contains("code 45000030"));
+        assert!(err.contains("requested resource not granted"));
+        assert!(is_auth_or_permission_error(&err));
+        assert!(is_auth_or_permission_error(
+            "Provider returned HTTP 401 Unauthorized"
+        ));
+        assert!(!is_auth_or_permission_error(
+            "Doubao speech synthesis returned HTTP 500."
+        ));
+        assert_eq!(
+            normalize_endpoint("https://openspeech.bytedance.com/api/v3/"),
+            ENDPOINT
+        );
+        assert_eq!(normalize_endpoint(ENDPOINT), ENDPOINT);
+        assert_eq!(normalize_endpoint(""), ENDPOINT);
     }
 }

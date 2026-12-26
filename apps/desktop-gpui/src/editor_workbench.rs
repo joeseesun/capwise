@@ -428,6 +428,7 @@ impl EditorWindow {
                 )
             })
             .children(segments.iter().enumerate().map(|(index, segment)| {
+                let enabled = segment.enabled;
                 let name = segment
                     .name
                     .clone()
@@ -445,7 +446,16 @@ impl EditorWindow {
                             .flex()
                             .flex_col()
                             .gap(px(4.))
-                            .child(div().truncate().child(name))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(Hsla::from(if enabled {
+                                        theme.editor.text_1
+                                    } else {
+                                        theme.editor.text_2
+                                    }))
+                                    .child(name),
+                            )
                             .child(
                                 div()
                                     .text_size(px(11.))
@@ -456,6 +466,36 @@ impl EditorWindow {
                                         workbench_time(segment.end)
                                     )),
                             ),
+                    )
+                    .child(
+                        ui::EditorButton::plain(
+                            &theme,
+                            SharedString::from(format!("audio-mute-toggle-{index}")),
+                        )
+                        .width(px(28.))
+                        .height(px(28.))
+                        .left_icon(if enabled {
+                            "icons/volume-2.svg"
+                        } else {
+                            "icons/volume-x.svg"
+                        })
+                        .icon_size(px(13.))
+                        .tooltip(&theme, tr::editor::panel::enabled())
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.edit_project("audio-enabled", window, cx, move |project| {
+                                    let Some(segment) =
+                                        project.timeline.as_mut().and_then(|timeline| {
+                                            timeline.audio_segments.get_mut(index)
+                                        })
+                                    else {
+                                        return false;
+                                    };
+                                    segment.enabled = !enabled;
+                                    true
+                                });
+                            },
+                        )),
                     )
                     .child(
                         ui::EditorButton::plain(

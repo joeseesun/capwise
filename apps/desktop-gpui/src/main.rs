@@ -182,6 +182,7 @@ mod title_card_presets;
 mod transcript;
 mod transcription;
 mod tray;
+mod tts_providers;
 mod ui;
 #[cfg(target_os = "macos")]
 mod update_delta;

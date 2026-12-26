@@ -87,7 +87,7 @@ impl Drop for StopOnDrop {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tone {
+pub(crate) enum Tone {
     Ready,
     Error,
     Idle,
@@ -1006,7 +1006,7 @@ impl SettingsWindow {
             .child(text)
     }
 
-    fn ai_status(&self, tone: Tone, label: SharedString) -> impl IntoElement {
+    pub(crate) fn ai_status(&self, tone: Tone, label: SharedString) -> impl IntoElement {
         let theme = self.theme;
         div()
             .flex()
@@ -1025,7 +1025,7 @@ impl SettingsWindow {
 
     /// A tinted line under a form or row: green for a passed test, red for
     /// what went wrong.
-    fn ai_feedback(&self, ok: bool, text: SharedString) -> gpui::Div {
+    pub(crate) fn ai_feedback(&self, ok: bool, text: SharedString) -> gpui::Div {
         let color = if ok { READY } else { ERROR };
         div()
             .flex()
@@ -1124,7 +1124,11 @@ impl SettingsWindow {
             .child(div().flex_shrink_0().child(right))
     }
 
-    fn ai_field(&self, label: &'static str, input: gpui::AnyElement) -> impl IntoElement {
+    pub(crate) fn ai_field(
+        &self,
+        label: &'static str,
+        input: gpui::AnyElement,
+    ) -> impl IntoElement {
         let theme = self.theme;
         div()
             .flex()

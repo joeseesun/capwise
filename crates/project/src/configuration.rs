@@ -725,6 +725,8 @@ pub struct AudioConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_mic_volume_db: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_voice_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_voice_speaker: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_voice_signature: Option<String>,
@@ -740,6 +742,7 @@ impl Default for AudioConfiguration {
             mic_stereo_mode: StereoMode::default(),
             system_volume_db: 0.0,
             replaced_mic_volume_db: None,
+            ai_voice_provider: None,
             ai_voice_speaker: None,
             ai_voice_signature: None,
         }
@@ -4383,18 +4386,21 @@ mod tests {
     fn ai_voice_fields_omit_when_absent_and_round_trip_when_set() {
         let default_json = serde_json::to_value(AudioConfiguration::default()).unwrap();
         assert!(default_json.get("replacedMicVolumeDb").is_none());
+        assert!(default_json.get("aiVoiceProvider").is_none());
         assert!(default_json.get("aiVoiceSpeaker").is_none());
         assert!(default_json.get("aiVoiceSignature").is_none());
 
         let audio = AudioConfiguration {
             mic_volume_db: -30.0,
             replaced_mic_volume_db: Some(-2.5),
+            ai_voice_provider: Some("mimo".into()),
             ai_voice_speaker: Some("zh_female_vv_uranus_bigtts".into()),
             ai_voice_signature: Some("abc123".into()),
             ..Default::default()
         };
         let encoded = serde_json::to_value(&audio).unwrap();
         assert_eq!(encoded["replacedMicVolumeDb"], -2.5);
+        assert_eq!(encoded["aiVoiceProvider"], "mimo");
         assert_eq!(encoded["aiVoiceSpeaker"], "zh_female_vv_uranus_bigtts");
         assert_eq!(encoded["aiVoiceSignature"], "abc123");
         let restored: AudioConfiguration = serde_json::from_value(encoded).unwrap();
