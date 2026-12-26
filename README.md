@@ -10,10 +10,10 @@
 
 | 系统                        | 版本                                                                                          | 安装包                                                                                                                       |
 | --------------------------- | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| Windows x64                 | [0.3.27 预览版](https://github.com/joeseesun/capwise/releases/tag/v0.3.27-platform-preview.1) | [下载 .exe](https://github.com/joeseesun/capwise/releases/download/v0.3.27-platform-preview.1/Capwise-Windows-x64-Setup.exe) |
+| Windows x64                 | [0.3.30 预览版](https://github.com/joeseesun/capwise/releases/tag/v0.3.30-platform-preview.1) | [下载 .exe](https://github.com/joeseesun/capwise/releases/download/v0.3.30-platform-preview.1/Capwise-Windows-x64-Setup.exe) |
 | macOS 13.3+ · Apple Silicon | [最新正式版](https://github.com/joeseesun/capwise/releases/latest)                            | [下载 .dmg](https://github.com/joeseesun/capwise/releases/latest/download/Capwise.dmg)                                       |
-| Linux x64 · Debian / Ubuntu | [0.3.27 预览版](https://github.com/joeseesun/capwise/releases/tag/v0.3.27-platform-preview.1) | [下载 .deb](https://github.com/joeseesun/capwise/releases/download/v0.3.27-platform-preview.1/Capwise-linux-x86_64.deb)      |
-| macOS · Intel               | [0.3.26 预览版](https://github.com/joeseesun/capwise/releases/tag/v0.3.26-platform-preview.1) | [下载 .dmg](https://github.com/joeseesun/capwise/releases/download/v0.3.26-platform-preview.1/Capwise-macOS-Intel.dmg)       |
+| Linux x64 · Debian / Ubuntu | [0.3.30 预览版](https://github.com/joeseesun/capwise/releases/tag/v0.3.30-platform-preview.1) | [下载 .deb](https://github.com/joeseesun/capwise/releases/download/v0.3.30-platform-preview.1/Capwise-linux-x86_64.deb)      |
+| macOS · Intel               | [0.3.30 预览版](https://github.com/joeseesun/capwise/releases/tag/v0.3.30-platform-preview.1) | [下载 .dmg](https://github.com/joeseesun/capwise/releases/download/v0.3.30-platform-preview.1/Capwise-macOS-Intel.dmg)       |
 
 预览版的功能和稳定性因平台而异。Windows 安装程序可能未签名。请核对对应发布页的附件名称与 SHA-256，保留系统安全检查。更多版本见 [Releases](https://github.com/joeseesun/capwise/releases)。
 
