@@ -23,6 +23,8 @@
 //! tests translated at the bottom.
 
 mod follow;
+#[path = concat!(env!("OUT_DIR"), "/teleprompter_pace.rs")]
+mod teleprompter_pace;
 #[cfg(target_os = "macos")]
 pub(crate) use follow::supports_local_follow;
 
@@ -77,13 +79,13 @@ pub const TELEPROMPTER_MATERIAL_RADIUS: f64 = 22.;
 const HEADER_HEIGHT: f32 = 36.;
 const FOOTER_HEIGHT: f32 = 44.;
 
-/// `min="60" max="350" step="5"` on the scroll-speed range.
-const WPM_MIN: f32 = 60.;
-const WPM_MAX: f32 = 350.;
-const WPM_STEP: f32 = 5.;
-
-/// One Up/Down press.
-const WPM_KEY_STEP: i32 = 10;
+/// `min="60" max="350" step="5"` on the scroll-speed range, and one
+/// Up/Down press. The values live in [`teleprompter_pace`], which is
+/// what the tests cover.
+const WPM_MIN: f32 = teleprompter_pace::WPM_MIN as f32;
+const WPM_MAX: f32 = teleprompter_pace::WPM_MAX as f32;
+const WPM_STEP: f32 = teleprompter_pace::WPM_STEP as f32;
+const WPM_KEY_STEP: i32 = teleprompter_pace::WPM_KEY_STEP;
 
 /// How long the reading bar stays after the pointer stops moving.
 const BAR_REST: Duration = Duration::from_millis(1800);
@@ -359,6 +361,10 @@ pub struct TeleprompterWindow {
     /// resizable, so its position is not known here.
     speed_track: Rc<Cell<Option<Bounds<Pixels>>>>,
     dragging: bool,
+    /// Set, the slider and the arrow keys leave the speed alone, so a tuned
+    /// pace survives an accidental touch. Not persisted: it guards the
+    /// session, and the saved speed is what comes back next time.
+    speed_locked: bool,
     save: Rc<RefCell<PendingSave>>,
     /// Dropping this cancels an in-flight debounce, which is what makes a burst
     /// of keystrokes one write.
@@ -588,6 +594,7 @@ impl TeleprompterWindow {
             follow: follow::FollowState::default(),
             speed_track: Rc::new(Cell::new(None)),
             dragging: false,
+            speed_locked: false,
             save,
             save_task: None,
             playback: None,
@@ -713,17 +720,28 @@ impl TeleprompterWindow {
     }
 
     fn change_speed(&mut self, delta: i32, window: &mut Window, cx: &mut Context<Self>) {
-        let next = (self.state.words_per_minute as i32 + delta)
-            .clamp(WPM_MIN as i32, WPM_MAX as i32) as u32;
-        if next != self.state.words_per_minute {
-            self.state.words_per_minute = next;
-            self.touch(TeleprompterState::WORDS_PER_MINUTE, window, cx);
-        }
+        let Some(next) = teleprompter_pace::speed_after(
+            self.state.words_per_minute,
+            delta,
+            self.speed_locked,
+        ) else {
+            return;
+        };
+        self.state.words_per_minute = next;
+        self.touch(TeleprompterState::WORDS_PER_MINUTE, window, cx);
         self.show_toast(
             tr::dialog::teleprompter::words_per_minute(next).into(),
             window,
             cx,
         );
+        cx.notify();
+    }
+
+    fn toggle_speed_lock(&mut self, cx: &mut Context<Self>) {
+        self.speed_locked = !self.speed_locked;
+        if self.speed_locked {
+            self.dragging = false;
+        }
         cx.notify();
     }
 
@@ -1315,7 +1333,7 @@ impl TeleprompterWindow {
         }
         let fraction = ((f32::from(position.x) - f32::from(track.origin.x)) / width).clamp(0., 1.);
         let value = stepped(fraction, WPM_MIN, WPM_MAX, WPM_STEP) as u32;
-        if value != self.state.words_per_minute {
+        if !self.speed_locked && value != self.state.words_per_minute {
             self.state.words_per_minute = value;
             self.touch(TeleprompterState::WORDS_PER_MINUTE, window, cx);
             cx.notify();
@@ -1874,9 +1892,12 @@ impl TeleprompterWindow {
             .child(divider())
             .when(!self.voice_mode, |bar| {
                 // The thumb's centre sits on the track's ends, so half of it
-                // overhangs; the padding keeps it off the labels.
+                // overhangs; the padding keeps it off the labels. The number
+                // stays visible so the pace can be read and found again; the
+                // lock keeps an accidental drag or arrow key from changing it.
                 bar.when(show_speed_labels, |bar| bar.child(label(copy::slower())))
                     .child(div().px(px(7.)).child(self.render_range(narrow, cx)))
+                    .child(self.render_speed_readout(cx))
                     .when(show_speed_labels, |bar| bar.child(label(copy::faster())))
             })
             .when(self.voice_mode, |bar| {
@@ -2115,9 +2136,47 @@ impl TeleprompterWindow {
             .on_click(on_click)
     }
 
+    /// The current speed, always, in the same words the arrow-key toast
+    /// uses, plus the lock that stops the slider and the arrow keys.
+    fn render_speed_readout(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use tr::dialog::teleprompter::assist as copy;
+        let locked = self.speed_locked;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .gap(px(2.))
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(Hsla::from(self.theme.gray_12))
+                    .child(tr::dialog::teleprompter::words_per_minute(
+                        self.state.words_per_minute,
+                    )),
+            )
+            .child(
+                self.tool_button(
+                    "prompter-speed-lock",
+                    if locked {
+                        "icons/lock.svg"
+                    } else {
+                        "icons/lock-open.svg"
+                    },
+                    locked,
+                    cx.listener(|this, _, _, cx| this.toggle_speed_lock(cx)),
+                )
+                .accessible_name(if locked {
+                    copy::unlock_speed()
+                } else {
+                    copy::lock_speed()
+                }),
+            )
+    }
+
     /// The speed range: a `h-1` track with a `size-3` thumb -- [`ui::Slider`].
     fn render_range(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let fraction = (self.state.words_per_minute as f32 - WPM_MIN) / (WPM_MAX - WPM_MIN);
+        let fraction = teleprompter_pace::speed_fraction(self.state.words_per_minute);
         ui::Slider::new("speed", fraction, self.speed_track.clone())
             .row_width(px(if narrow { 44. } else { 56. }))
             .track(px(4.), Theme::with_alpha(self.theme.gray_12, 0.10))

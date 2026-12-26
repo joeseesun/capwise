@@ -1,0 +1,10 @@
+[package]
+name = "cap-teleprompter-pace"
+version = "0.1.0"
+description = "Teleprompter reading-speed arithmetic, shared so it can be unit tested."
+edition = "2024"
+license = "AGPL-3.0"
+publish = false
+
+[lints]
+workspace = true
