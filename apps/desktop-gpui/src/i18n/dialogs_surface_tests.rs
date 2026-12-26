@@ -1,3 +1,8 @@
+//! [INPUT]: 读取对话框生成文案和灵录专用键分组。
+//! [OUTPUT]: 核对英文对话框原文、动态参数和按钮。
+//! [POS]: 覆盖原生对话框，独立更新窗口使用专用键。
+//! [PROTOCOL]: Update this header on change, then check AGENTS.md
+
 use super::*;
 
 pub(super) fn is_dialogs_surface_key(key: &str) -> bool {
@@ -57,8 +62,6 @@ const FORMATTED: &[&str] = &[
     "transcription.download.file_progress",
     "transcription.download.progress",
     "dialog.quit.canceled",
-    "dialog.update.already_getting",
-    "dialog.update.available",
     "dialog.update.check_failed",
     "dialog.update.download_failed",
     "dialog.update.failed",
@@ -846,10 +849,10 @@ fn dialog_surfaces_match_the_literals_they_replaced() {
             tr::dialog::update::no_update(),
             "You're already using the latest version of Capwise.",
         ),
-        (tr::dialog::update::download(), "Download"),
-        (tr::dialog::update::not_now(), "Not Now"),
-        (tr::dialog::update::restart_now(), "Restart Now"),
-        (tr::dialog::update::later(), "Later"),
+        (
+            tr::dialog::update::exit_timed_out(),
+            "Capwise took too long to close. Your current version is still available. Try updating again later.",
+        ),
         (
             tr::dialog::update::package_not_installed(),
             "The package wasn't installed. Approve the system prompt, or install it from github.com/joeseesun/capwise/releases.",
@@ -1130,16 +1133,6 @@ fn update_and_quit_messages_format_like_the_code_they_replaced() {
             tr::dialog::quit::canceled(error),
             format!(
                 "Quit canceled: {error}. Capwise will stay open so you can finish or recover the recording."
-            ),
-        ),
-        (
-            tr::dialog::update::already_getting(&version),
-            format!("Capwise is already getting version {version} ready."),
-        ),
-        (
-            tr::dialog::update::available(&version),
-            format!(
-                "Version {version} of Capwise is available. Capwise will download it in the background and let you know when it's ready to install."
             ),
         ),
         (
