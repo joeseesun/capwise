@@ -402,19 +402,20 @@ fn normalize_relative_path(path: &mut RelativePathBuf) {
     let original = path.as_str();
     let normalized = original.replace('\\', "/");
 
-    if normalized.starts_with("content/")
-        || normalized.starts_with("screenshots/")
-        || normalized.starts_with("output/")
+    // Recordings occasionally persist an absolute path (a Windows one after the
+    // project moves to another machine). The media always lives under one of
+    // these directories inside the project, so keep only that suffix. Matching
+    // whole path segments matters: `content` inside a longer directory name such
+    // as `content-projects` must not win over the real project root, while a
+    // `content` folder nested inside the project must be kept.
+    let segments: Vec<&str> = normalized.split('/').collect();
+    if let Some(index) = segments
+        .iter()
+        .position(|segment| matches!(*segment, "content" | "screenshots" | "output"))
     {
+        *path = RelativePathBuf::from(segments[index..].join("/"));
+    } else if normalized != original {
         *path = RelativePathBuf::from(normalized);
-        return;
-    }
-
-    for root in ["content/", "screenshots/", "output/"] {
-        if let Some(index) = normalized.find(root) {
-            *path = RelativePathBuf::from(&normalized[index..]);
-            return;
-        }
     }
 }
 
@@ -1661,5 +1662,31 @@ mod nul_path_tests {
         let mut path = RelativePathBuf::from("content/segments/segment-0/disp\0lay.mp4");
         normalize_relative_path(&mut path);
         assert_eq!(path.as_str(), "content/segments/segment-0/display.mp4");
+    }
+
+    #[test]
+    fn an_absolute_path_keeps_only_the_project_relative_suffix() {
+        let mut path = RelativePathBuf::from(
+            r"C:\Users\content-projects\Capwise\project.cap\content\segments\segment-0\display.mp4",
+        );
+        normalize_relative_path(&mut path);
+        assert_eq!(path.as_str(), "content/segments/segment-0/display.mp4");
+    }
+
+    #[test]
+    fn a_nested_content_directory_is_not_mistaken_for_the_project_root() {
+        let mut path = RelativePathBuf::from("content/segments/segment-0/content/display.mp4");
+        normalize_relative_path(&mut path);
+        assert_eq!(
+            path.as_str(),
+            "content/segments/segment-0/content/display.mp4"
+        );
+    }
+
+    #[test]
+    fn a_path_outside_the_known_roots_is_only_separator_normalized() {
+        let mut path = RelativePathBuf::from(r"notes\readme.txt");
+        normalize_relative_path(&mut path);
+        assert_eq!(path.as_str(), "notes/readme.txt");
     }
 }

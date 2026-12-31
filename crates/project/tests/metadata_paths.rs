@@ -129,3 +129,39 @@ fn relocated_keyboard_paths_resolve_alongside_media() {
         paths[1],
     );
 }
+
+#[test]
+fn a_parent_directory_named_content_does_not_swallow_the_project_root() {
+    let paths = ["content/segments/segment-0/display.mp4"];
+    let (_project, meta) = load_project(
+        json!({
+            "pretty_name": "Moved recording",
+            "segments": [{
+                "display": {"path": r"C:\Users\content-projects\Capwise\project.cap\content\segments\segment-0\display.mp4"}
+            }]
+        }),
+        &paths,
+    );
+    let StudioRecordingMeta::MultipleSegments { inner } = meta.studio_meta().unwrap() else {
+        panic!("expected multiple segments");
+    };
+    assert_path(&meta, &inner.segments[0].display.path, paths[0]);
+}
+
+#[test]
+fn a_content_directory_nested_inside_the_project_is_kept() {
+    let paths = ["content/segments/segment-0/content/display.mp4"];
+    let (_project, meta) = load_project(
+        json!({
+            "pretty_name": "Nested recording",
+            "segments": [{
+                "display": {"path": "content/segments/segment-0/content/display.mp4"}
+            }]
+        }),
+        &paths,
+    );
+    let StudioRecordingMeta::MultipleSegments { inner } = meta.studio_meta().unwrap() else {
+        panic!("expected multiple segments");
+    };
+    assert_path(&meta, &inner.segments[0].display.path, paths[0]);
+}
