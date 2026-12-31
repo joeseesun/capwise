@@ -27,6 +27,7 @@ pub mod macos_qos;
 pub mod native_quit;
 pub mod operation_diagnostics;
 pub mod process;
+pub mod recording_stop;
 #[cfg(feature = "speech")]
 pub mod speech;
 #[cfg(any(windows, test))]
