@@ -18,6 +18,8 @@ pub mod linux_package;
 pub mod linux_recording_stop;
 #[cfg(any(target_os = "linux", test))]
 pub mod linux_runtime;
+#[cfg(feature = "llm-endpoint")]
+pub mod llm_endpoint;
 pub mod local_captions;
 pub mod log_upload;
 #[cfg(target_os = "macos")]
