@@ -380,6 +380,14 @@ pub static PROVIDERS: &[LlmProvider] = &[
         None,
         &[],
     ),
+    openai(
+        "aiapi-network",
+        || "AI API (aiapi.network)",
+        Group::Relay,
+        "https://api.aiapi.network/v1/chat/completions",
+        Some("https://aiapi.network/keys"),
+        &["glm-5.3-flash", "gpt-6.1-terra", "glm-5.4"],
+    ),
     // An OpenAI-compatible gateway the catalogue does not know. Its address
     // is blank on purpose, so the settings editor shows the address field
     // first instead of folding it away.
@@ -1549,6 +1557,23 @@ mod tests {
         }
         assert!(!provider("ollama").unwrap().needs_key());
         assert!(provider("deepseek").unwrap().needs_key());
+    }
+
+    #[test]
+    fn aiapi_network_is_a_keyed_relay_with_a_model_list() {
+        let relay = provider("aiapi-network").unwrap();
+        assert_eq!(relay.group, Group::Relay);
+        assert!(relay.needs_key());
+        assert_eq!(
+            normalize_address(relay.id, "https://api.aiapi.network/v1"),
+            relay.base_url
+        );
+        assert_eq!(
+            discovery_url(relay.protocol, relay.base_url)
+                .unwrap()
+                .as_str(),
+            "https://api.aiapi.network/v1/models"
+        );
     }
 
     #[test]
