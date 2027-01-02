@@ -1490,6 +1490,7 @@ allow = "允许辅助功能"
 body = "辅助功能让灵录能看到你的点击和光标（仅限这台 Mac），这样自动缩放就知道该看哪里。"
 done_body = "自动缩放可以跟随你的点击了。"
 done_title = "辅助功能已开启"
+override_hint = "在「隐私与安全性 → 系统与App保护覆盖」中点击 + 添加灵录，并选择「覆盖系统保护」。"
 title = "让灵录跟随你的光标"
 
 [permission.onboarding.all_set]

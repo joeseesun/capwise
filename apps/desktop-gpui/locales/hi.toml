@@ -1475,6 +1475,7 @@ allow = "ऐक्सेसिबिलिटी की अनुमति द�
 body = "ऐक्सेसिबिलिटी से Capwise सिर्फ़ इसी Mac पर आपके क्लिक और कर्सर देख पाता है, ताकि ऑटो ज़ूम को पता रहे कि कहाँ देखना है।"
 done_body = "ऑटो ज़ूम अब आपके क्लिक फ़ॉलो कर सकता है।"
 done_title = "ऐक्सेसिबिलिटी चालू है"
+override_hint = "Privacy & Security → System & App Protection Override में + दबाकर Capwise जोड़ें और Override System Protections चुनें।"
 title = "Capwise को अपना कर्सर फ़ॉलो करने दें"
 
 [permission.onboarding.all_set]

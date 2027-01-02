@@ -36,9 +36,9 @@ pub enum RowAction {
 pub struct PermissionsState {
     raw: Option<RawPermissions>,
     attempted: AttemptedFlags,
-    /// A required permission has been routed through System Settings; from
-    /// then on the relaunch hint stays up until both required grants land.
-    sent_to_settings: bool,
+    /// Which System Settings permissions have been routed through System
+    /// Settings; each keeps its relaunch hint up until its grant lands.
+    settings_opened: AttemptedFlags,
     check: OSPermissionsCheck,
 }
 
@@ -48,7 +48,10 @@ impl PermissionsState {
         let mut this = Self::from_raw(sweep_raw());
         if let Some(spec) = fake_spec() {
             if spec.contains("hint") {
-                this.sent_to_settings = true;
+                this.settings_opened = AttemptedFlags {
+                    screen: true,
+                    accessibility: true,
+                };
             }
             // The boolean APIs cannot report "denied" on their own; a faked
             // denial is an attempted-and-failed request.
@@ -67,7 +70,7 @@ impl PermissionsState {
         Self {
             raw,
             attempted,
-            sent_to_settings: false,
+            settings_opened: AttemptedFlags::default(),
             check: permissions::classify(raw, attempted),
         }
     }
@@ -98,8 +101,10 @@ impl PermissionsState {
 
     /// The user was deep-linked into System Settings for this permission.
     pub fn note_settings_opened(&mut self, permission: OSPermission) {
-        if permission.required() {
-            self.sent_to_settings = true;
+        match permission {
+            OSPermission::ScreenRecording => self.settings_opened.screen = true,
+            OSPermission::Accessibility => self.settings_opened.accessibility = true,
+            OSPermission::Microphone | OSPermission::Camera => {}
         }
     }
 
@@ -161,9 +166,23 @@ impl PermissionsState {
     /// hint -- the Tauri onboarding's "Restart Required" dialog, inline.
     /// Visible after a required request fails or its System Settings pane
     /// is opened, until both required grants have actually landed.
+    pub fn relaunch_hint_for(&self, permission: OSPermission) -> bool {
+        match permission {
+            OSPermission::ScreenRecording => {
+                (self.settings_opened.screen || self.attempted.screen)
+                    && !self.status(OSPermission::ScreenRecording).permitted()
+            }
+            OSPermission::Accessibility => {
+                (self.settings_opened.accessibility || self.attempted.accessibility)
+                    && !self.status(OSPermission::Accessibility).permitted()
+            }
+            OSPermission::Microphone | OSPermission::Camera => false,
+        }
+    }
+
     pub fn relaunch_hint(&self) -> bool {
-        (self.sent_to_settings || self.attempted.screen || self.attempted.accessibility)
-            && !self.necessary_granted()
+        self.relaunch_hint_for(OSPermission::ScreenRecording)
+            || self.relaunch_hint_for(OSPermission::Accessibility)
     }
 }
 
@@ -454,17 +473,33 @@ mod tests {
     }
 
     #[test]
-    fn relaunch_hint_tracks_required_settings_trips_only() {
+    fn relaunch_hint_tracks_system_settings_trips_independently() {
         let mut state = fresh_ungranted();
 
-        // Optional permissions never raise it.
         state.note_settings_opened(OSPermission::Camera);
+        state.note_settings_opened(OSPermission::Microphone);
         assert!(!state.relaunch_hint());
+        assert!(!state.relaunch_hint_for(OSPermission::Camera));
+        assert!(!state.relaunch_hint_for(OSPermission::Microphone));
+
+        state.note_settings_opened(OSPermission::Accessibility);
+        assert!(state.relaunch_hint());
+        assert!(state.relaunch_hint_for(OSPermission::Accessibility));
+        assert!(!state.relaunch_hint_for(OSPermission::ScreenRecording));
 
         state.note_settings_opened(OSPermission::ScreenRecording);
+        assert!(state.relaunch_hint_for(OSPermission::ScreenRecording));
+
+        state.apply_raw(raw(
+            true,
+            false,
+            MediaAuthorization::NotDetermined,
+            MediaAuthorization::NotDetermined,
+        ));
+        assert!(!state.relaunch_hint_for(OSPermission::ScreenRecording));
+        assert!(state.relaunch_hint_for(OSPermission::Accessibility));
         assert!(state.relaunch_hint());
 
-        // Both required grants landing clears it.
         state.apply_raw(raw(
             true,
             true,
@@ -487,12 +522,12 @@ mod tests {
     fn necessary_ignores_optional_rows() {
         let state = PermissionsState::from_raw(raw(
             true,
-            true,
+            false,
             MediaAuthorization::Denied,
             MediaAuthorization::NotDetermined,
         ));
         assert!(state.necessary_granted());
         assert!(!state.all_shown_granted());
-        assert_eq!(state.granted_counts(), (2, 4));
+        assert_eq!(state.granted_counts(), (1, 4));
     }
 }

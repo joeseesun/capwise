@@ -1062,7 +1062,7 @@ dependencies = [
 
 [[package]]
 name = "cap"
-version = "0.3.31"
+version = "0.3.32"
 dependencies = [
  "base64 0.22.1",
  "cap-automation",

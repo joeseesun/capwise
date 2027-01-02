@@ -265,7 +265,7 @@ impl OnboardingWindow {
             self.stage.waiting_on = None;
         }
         if let Some(waiting) = self.stage.waiting_on
-            && !waiting.required()
+            && !waiting.uses_system_settings_grant()
             && self.pending.is_none()
             && self.state.status(waiting) == OSPermissionStatus::Denied
         {
@@ -556,7 +556,8 @@ impl OnboardingWindow {
                         paper,
                         if granted {
                             copy.done_title
-                        } else if self.stage.waiting_on == Some(permission) && permission.required()
+                        } else if self.stage.waiting_on == Some(permission)
+                            && permission.uses_system_settings_grant()
                         {
                             tr::permission::onboarding::switch_on_title()
                         } else {
@@ -597,19 +598,26 @@ impl OnboardingWindow {
         let busy = self.pending.is_some();
         let waiting = self.stage.waiting_on == Some(permission);
         let guided = crate::permission_guide::eligible(permission);
-        let waiting_required = waiting && permission.required();
-        let body = if waiting_required && guided {
+        let waiting_settings = waiting && permission.uses_system_settings_grant();
+        let override_accessibility = permission == OSPermission::Accessibility
+            && permissions::uses_system_protection_override();
+        let body = if override_accessibility
+            && (waiting_settings || action == Some(RowAction::OpenSettings))
+        {
+            tr::permission::onboarding::accessibility::override_hint()
+        } else if waiting_settings && guided {
             tr::permission::onboarding::hint::drag_into_list()
-        } else if waiting_required {
+        } else if waiting_settings {
             tr::permission::onboarding::hint::find_in_list()
-        } else if status == OSPermissionStatus::Denied && !permission.required() {
+        } else if status == OSPermissionStatus::Denied && !permission.uses_system_settings_grant() {
             tr::permission::onboarding::hint::turned_off()
-        } else if action == Some(RowAction::OpenSettings) && permission.required() {
+        } else if action == Some(RowAction::OpenSettings) && permission.uses_system_settings_grant()
+        {
             tr::permission::onboarding::hint::open_settings()
         } else {
             copy.body
         };
-        let primary_label = if waiting_required {
+        let primary_label = if waiting_settings {
             tr::permission::onboarding::open_settings_again()
         } else {
             match action {
@@ -650,7 +658,7 @@ impl OnboardingWindow {
         // (still undetermined once the request settled): say so and offer
         // the pane, instead of waiting on a dialog that is not there.
         let no_prompt = waiting
-            && !permission.required()
+            && !permission.uses_system_settings_grant()
             && !busy
             && !self.media_request_pending
             && status == OSPermissionStatus::NotDetermined;
@@ -683,7 +691,9 @@ impl OnboardingWindow {
                     )),
             )
         } else if waiting {
-            let hint = if permission.required() || action == Some(RowAction::OpenSettings) {
+            let hint = if permission.uses_system_settings_grant()
+                || action == Some(RowAction::OpenSettings)
+            {
                 tr::permission::onboarding::waiting::system_settings()
             } else {
                 tr::permission::onboarding::waiting::prompt()
@@ -715,7 +725,10 @@ impl OnboardingWindow {
             card
         };
 
-        if permission == OSPermission::ScreenRecording && waiting && self.state.relaunch_hint() {
+        if permission.uses_system_settings_grant()
+            && waiting
+            && self.state.relaunch_hint_for(permission)
+        {
             card.child(
                 div()
                     .mt(px(18.))

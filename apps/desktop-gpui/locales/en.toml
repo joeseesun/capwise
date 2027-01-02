@@ -1492,6 +1492,7 @@ allow = "Allow accessibility"
 body = "Accessibility lets Capwise see your clicks and cursor, on this Mac only, so auto zoom knows where to look."
 done_body = "Auto zoom can follow your clicks."
 done_title = "Accessibility is on"
+override_hint = "In Privacy & Security → System & App Protection Override, click + to add Capwise and choose Override System Protections."
 title = "Let Capwise follow your cursor"
 
 [permission.onboarding.all_set]
