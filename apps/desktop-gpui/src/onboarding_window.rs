@@ -118,7 +118,7 @@ enum Step {
 }
 
 fn guided_permission(permission: OSPermission) -> bool {
-    permission.required() && crate::permission_guide::eligible(permission)
+    permission.uses_system_settings_grant() && crate::permission_guide::eligible(permission)
 }
 
 impl Step {
@@ -744,14 +744,13 @@ impl OnboardingWindow {
                 this.state.apply_raw(raw);
                 this.pending = None;
                 this.media_request_pending = permissions::media_request_pending();
-                if permission.required() && !this.state.status(permission).permitted() {
+                if permission.uses_system_settings_grant()
+                    && !this.state.status(permission).permitted()
+                {
                     this.state.note_request_failed(permission);
-                    // The request has added Cap to the pane's list (the way
-                    // the Tauri app always asked first); if the alert did not
-                    // end in a grant, the pane opens with the drag guide.
+                    this.state.note_settings_opened(permission);
+                    permissions::open_permission_settings(permission);
                     if guided_permission(permission) {
-                        this.state.note_settings_opened(permission);
-                        permissions::open_permission_settings(permission);
                         cx.defer(move |cx| crate::permission_guide::start(permission, cx));
                     }
                 }
@@ -2766,7 +2765,7 @@ mod tests {
     }
 
     #[test]
-    fn denied_optional_devices_do_not_block_the_tour_but_either_required_permission_does() {
+    fn denied_optional_devices_do_not_block_the_tour_but_screen_recording_does() {
         for (screen, accessibility) in [(false, false), (false, true), (true, false), (true, true)]
         {
             let state = PermissionsState::from_raw(Some(RawPermissions {
@@ -2777,7 +2776,7 @@ mod tests {
             }));
             assert_eq!(
                 Step::Permissions.next(false, state.necessary_granted()),
-                (screen && accessibility).then_some(Step::Studio)
+                screen.then_some(Step::Studio)
             );
             assert!(!state.all_shown_granted());
         }

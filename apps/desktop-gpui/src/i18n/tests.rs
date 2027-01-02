@@ -39,6 +39,7 @@ const CAPWISE_KEYS: &[&str] = &[
     "menu.file.open_unreadable",
     "menu.file.open_unsupported",
     "menu.window.recorder",
+    "permission.onboarding.accessibility.override_hint",
     "settings.ai.",
     "settings.about.",
     "settings.avatars.",

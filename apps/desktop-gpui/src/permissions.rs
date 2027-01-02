@@ -74,19 +74,37 @@ impl OSPermission {
         }
     }
 
-    /// Screen recording and accessibility gate the app; mic and camera are
-    /// optional. Same split as the Tauri app's `necessary_granted`.
+    /// Screen recording gates onboarding; accessibility, mic and camera are
+    /// optional so a macOS permission-cache or Settings change never locks the
+    /// user out of Capwise.
     pub fn required(self) -> bool {
+        matches!(self, Self::ScreenRecording)
+    }
+
+    /// Permissions toggled in System Settings via boolean TCC APIs (as opposed
+    /// to AVFoundation prompt/status APIs).
+    pub fn uses_system_settings_grant(self) -> bool {
         matches!(self, Self::ScreenRecording | Self::Accessibility)
     }
 
     /// The exact System Settings pane, verbatim from
-    /// `macos_permission_settings_url` in the Tauri app.
+    /// `macos_permission_settings_url` in the Tauri app. On macOS 27.3+,
+    /// Accessibility is reserved for assistive technologies and general apps
+    /// live under Privacy & Security > System & App Protection Override, so
+    /// open top-level Privacy & Security instead of the Accessibility subpage.
     #[cfg(any(target_os = "macos", test))]
     fn settings_url(self) -> &'static str {
+        self.settings_url_for(uses_system_protection_override())
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn settings_url_for(self, system_protection_override: bool) -> &'static str {
         match self {
             Self::ScreenRecording => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+            }
+            Self::Accessibility if system_protection_override => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy"
             }
             Self::Accessibility => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
@@ -179,7 +197,7 @@ impl OSPermissionsCheck {
     }
 
     pub fn necessary_granted(self) -> bool {
-        self.screen_recording.permitted() && self.accessibility.permitted()
+        self.screen_recording.permitted()
     }
 
     pub fn all_permitted(self) -> bool {
@@ -246,11 +264,83 @@ pub fn check_raw_preflight() -> Option<RawPermissions> {
     }
 }
 
-/// The startup / tray gate: screen recording + accessibility.
+/// The startup / tray gate: screen recording only.
 pub fn necessary_granted() -> bool {
     match check_raw() {
-        Some(raw) => raw.screen_granted && raw.accessibility_granted,
+        Some(raw) => raw.screen_granted,
         None => true,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_version(raw: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = raw.trim().split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn version_uses_system_protection_override((major, minor, _): (u32, u32, u32)) -> bool {
+    major > 27 || (major == 27 && minor >= 3)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_product_version() -> Option<(u32, u32, u32)> {
+    static VERSION: std::sync::OnceLock<Option<(u32, u32, u32)>> = std::sync::OnceLock::new();
+    *VERSION.get_or_init(|| {
+        unsafe extern "C" {
+            fn sysctlbyname(
+                name: *const std::ffi::c_char,
+                oldp: *mut std::ffi::c_void,
+                oldlenp: *mut usize,
+                newp: *mut std::ffi::c_void,
+                newlen: usize,
+            ) -> std::ffi::c_int;
+        }
+        let mut len: usize = 0;
+        let rc = unsafe {
+            sysctlbyname(
+                c"kern.osproductversion".as_ptr(),
+                std::ptr::null_mut(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 || len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len];
+        let rc = unsafe {
+            sysctlbyname(
+                c"kern.osproductversion".as_ptr(),
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 {
+            return None;
+        }
+        if let Some(end) = buf.iter().position(|&b| b == 0) {
+            buf.truncate(end);
+        }
+        let raw = std::str::from_utf8(&buf).ok()?;
+        parse_macos_version(raw)
+    })
+}
+
+pub fn uses_system_protection_override() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos_product_version().is_some_and(version_uses_system_protection_override)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
     }
 }
 
@@ -771,7 +861,7 @@ mod tests {
         let check = classify(
             raw(
                 true,
-                true,
+                false,
                 MediaAuthorization::Denied,
                 MediaAuthorization::NotDetermined,
             ),
@@ -782,21 +872,42 @@ mod tests {
     }
 
     #[test]
+    fn parses_macos_versions_and_detects_system_protection_override() {
+        assert_eq!(parse_macos_version("27.3.1"), Some((27, 3, 1)));
+        assert_eq!(parse_macos_version("27.3\n"), Some((27, 3, 0)));
+        assert_eq!(parse_macos_version("invalid"), None);
+        assert!(!version_uses_system_protection_override((15, 7, 0)));
+        assert!(!version_uses_system_protection_override((27, 0, 1)));
+        assert!(!version_uses_system_protection_override((27, 2, 9)));
+        assert!(version_uses_system_protection_override((27, 3, 0)));
+        assert!(version_uses_system_protection_override((27, 3, 1)));
+        assert!(version_uses_system_protection_override((28, 0, 0)));
+    }
+
+    #[test]
     fn settings_urls_match_the_tauri_privacy_panes() {
         assert_eq!(
-            OSPermission::ScreenRecording.settings_url(),
+            OSPermission::ScreenRecording.settings_url_for(false),
             "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
         );
         assert_eq!(
-            OSPermission::Accessibility.settings_url(),
+            OSPermission::Accessibility.settings_url_for(false),
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
         );
         assert_eq!(
-            OSPermission::Microphone.settings_url(),
+            OSPermission::Accessibility.settings_url_for(true),
+            "x-apple.systempreferences:com.apple.preference.security?Privacy"
+        );
+        assert_eq!(
+            OSPermission::ScreenRecording.settings_url_for(true),
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        );
+        assert_eq!(
+            OSPermission::Microphone.settings_url_for(true),
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
         );
         assert_eq!(
-            OSPermission::Camera.settings_url(),
+            OSPermission::Camera.settings_url_for(true),
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
         );
     }

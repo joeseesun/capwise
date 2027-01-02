@@ -1475,6 +1475,7 @@ allow = "Bedienungshilfen erlauben"
 body = "Mit Bedienungshilfen sieht Capwise Ihre Klicks und Ihren Mauszeiger, nur auf diesem Mac, damit der automatische Zoom weiß, wohin er schauen soll."
 done_body = "Der automatische Zoom kann Ihren Klicks folgen."
 done_title = "Bedienungshilfen sind aktiviert"
+override_hint = "Wählen Sie unter „Datenschutz & Sicherheit“ → „System & App Protection Override“ über + Capwise aus und aktivieren Sie „Override System Protections“."
 title = "Lassen Sie Capwise Ihrem Mauszeiger folgen"
 
 [permission.onboarding.all_set]

@@ -68,10 +68,11 @@ fn preview() -> bool {
 
 pub fn eligible(permission: OSPermission) -> bool {
     cfg!(target_os = "macos")
-        && matches!(
-            permission,
-            OSPermission::ScreenRecording | OSPermission::Accessibility
-        )
+        && match permission {
+            OSPermission::ScreenRecording => true,
+            OSPermission::Accessibility => !crate::permissions::uses_system_protection_override(),
+            OSPermission::Microphone | OSPermission::Camera => false,
+        }
         && std::path::Path::new("/System/Applications/System Settings.app").exists()
         && app_bundle().is_some()
 }
