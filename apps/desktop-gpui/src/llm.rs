@@ -1007,10 +1007,13 @@ fn provider_headers(
         reqwest::header::USER_AGENT,
         concat!("Capwise/", env!("CARGO_PKG_VERSION")),
     );
-    if provider_id == "opencode-go" {
-        builder.header("x-opencode-session", session)
-    } else {
-        builder
+    match provider_id {
+        "opencode-go" => builder.header("x-opencode-session", session),
+        "perplexity" => builder.header(
+            "X-Pplx-Integration",
+            concat!("capwise/", env!("CARGO_PKG_VERSION")),
+        ),
+        _ => builder,
     }
 }
 
